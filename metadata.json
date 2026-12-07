@@ -1,0 +1,8 @@
+{
+  "name": "MIZAN\u0027S School Management System",
+  "description": "Smart routine and proxy management system for Icon Dreams School and College with automated substitution, multi-format file import (PDF, Word, Excel, Image), and DOCX/PDF export.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

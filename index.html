@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // Ignore Vite HMR WebSocket closing errors in dev/iframe environment per system constraints
+      window.addEventListener('unhandledrejection', function(e) {
+        var msg = e && e.reason && (e.reason.message || String(e.reason));
+        if (msg && (msg.indexOf('WebSocket') !== -1 || msg.indexOf('websocket') !== -1)) {
+          e.preventDefault();
+        }
+      });
+      window.addEventListener('error', function(e) {
+        var msg = e && (e.message || String(e));
+        if (msg && (msg.indexOf('WebSocket') !== -1 || msg.indexOf('websocket') !== -1)) {
+          e.preventDefault();
+        }
+      });
+    </script>
+    <title>Icon Dreams School and College - Smart Routine Management System</title>
+    <meta name="description" content="Smart routine and daily proxy substitution management system for Icon Dreams School and College." />
+    <meta property="og:title" content="Icon Dreams School and College - Smart Routine Management System" />
+    <meta property="og:description" content="Smart routine and daily proxy substitution management system for Icon Dreams School and College." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/assets/aistudio/logo_ad9fde5b.jpg" />
+    <meta name="theme-color" content="#145343" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="আইডিএসসি রুটিন" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="shortcut icon" href="/pwa-192x192.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script>
+      (function() {
+        try {
+          var mood = localStorage.getItem('idsc_theme_mood');
+          if (mood !== 'night' && mood !== 'icon' && mood !== 'classic') {
+            mood = localStorage.getItem('idsc_theme') === 'dark' ? 'night' : 'icon';
+          }
+          document.documentElement.dataset.themeMood = mood;
+          if (mood === 'night') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
