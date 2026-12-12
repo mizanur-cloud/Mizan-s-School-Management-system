@@ -705,6 +705,37 @@ export function createAttendanceContextAndQrRouter(options: CreateQrRouterOption
     return res.json({ ok: true, students });
   });
 
+  // Delete student records from server roster (supports Bulk Delete & Undo Import)
+  router.post('/students/delete', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.actor!;
+    if (!db.settings.qrRegenAllowedRoles.includes(actor.role) && actor.role !== 'admin') {
+      return res.status(403).json({
+        error: `Role "${actor.role}" is not permitted to delete student records from attendance server.`,
+      });
+    }
+    const { studentDbIds } = req.body ?? {};
+    if (!Array.isArray(studentDbIds)) {
+      return res.status(400).json({ error: 'studentDbIds array required' });
+    }
+    let deleted = 0;
+    for (const id of studentDbIds) {
+      if (typeof id === 'string' && db.students[id]) {
+        delete db.students[id];
+        deleted++;
+      }
+    }
+    if (deleted > 0) {
+      appendAudit(
+        actor.username,
+        actor.role,
+        'delete_students',
+        `Removed ${deleted} student record(s) from server attendance roster`
+      );
+      persistDb();
+    }
+    return res.json({ ok: true, deleted });
+  });
+
   // Revoke old token & register new opaque token for a student
   router.post('/tokens/revoke', requireAuth, (req: AuthedRequest, res: Response) => {
     const actor = req.actor!;

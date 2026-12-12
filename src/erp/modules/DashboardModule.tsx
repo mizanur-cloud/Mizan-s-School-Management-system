@@ -1,27 +1,39 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
   Bell,
   BookOpen,
   Building2,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   ClipboardCheck,
+  Clock,
+  Coffee,
   CreditCard,
   DatabaseBackup,
+  DoorOpen,
   Edit2,
   FileBadge,
   FileCheck2,
   FileSpreadsheet,
   GraduationCap,
   Grid,
+  Home,
   MapPin,
+  Pause,
   Phone,
+  Play,
   Radio,
+  RotateCcw,
   ScanLine,
   ScanText,
   ShieldCheck,
-  Sparkles,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -41,7 +53,9 @@ import {
   StudentAttendanceRecord,
   StudentRecord,
 } from '../types';
+import { DayOfWeek, PeriodTiming, SchoolClass } from '../../types';
 import { AppState } from '../../services/storage';
+import { BENGALI_DAY_NAMES, isSlotDismissed } from '../../services/scheduleTiers';
 import { WorkspaceTab } from '../../components/Navbar';
 import { LiveDashboardView } from '../../components/LiveDashboardView';
 import { SchoolCrestLogo } from '../../components/SchoolCrestLogo';
@@ -63,6 +77,70 @@ interface DashboardModuleProps {
   onLaunchSmartManagement: (tab?: WorkspaceTab) => void;
 }
 
+const JS_DAY_TO_ENUM: DayOfWeek[] = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+function parseTimeToMinutes(raw: string, minHintMinutes = 0): number | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase();
+  const match = cleaned.match(/^(\d{1,2})[:.](\d{2})(?:\s*(AM|PM))?$/);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const meridiem = match[3];
+  if (Number.isNaN(hours) || Number.isNaN(minutes) || minutes < 0 || minutes > 59) return null;
+  if (meridiem) {
+    if (hours === 12) hours = 0;
+    if (meridiem === 'PM') hours += 12;
+  } else if (hours * 60 + minutes < minHintMinutes && hours < 12) {
+    hours += 12;
+  }
+  return hours * 60 + minutes;
+}
+
+function buildPeriodWindows(periodTimings: PeriodTiming[]) {
+  const sorted = [...periodTimings].sort((a, b) => a.periodIndex - b.periodIndex);
+  let lastEnd = 7 * 60;
+  const out: Array<{ period: PeriodTiming; startMinutes: number; endMinutes: number }> = [];
+  for (const period of sorted) {
+    const start = parseTimeToMinutes(period.startTime, lastEnd);
+    const end = parseTimeToMinutes(period.endTime, start ?? lastEnd);
+    if (start !== null && end !== null && end > start) {
+      out.push({ period, startMinutes: start, endMinutes: end });
+      lastEnd = end;
+    }
+  }
+  return out;
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function extractClassOrder(cls: SchoolClass): number {
+  const normalized = cls.name.toLowerCase();
+  if (normalized.includes('play')) return -3;
+  if (normalized.includes('nursery')) return -2;
+  if (normalized.includes('kg')) return -1;
+  const bnToEn = cls.name.replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).trim();
+  const match = bnToEn.match(/(\d+)/);
+  return match ? parseInt(match[1], 10) : 99;
+}
+
 export const DashboardModule: React.FC<DashboardModuleProps> = ({
   lang,
   profile,
@@ -82,6 +160,21 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const today = getBangladeshDateTime().dateIso;
   const currentMonth = today.slice(0, 7);
 
+  // Live Clock & Routine Block Interactive State
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [routineInspectMode, setRoutineInspectMode] = useState<'live' | 'manual'>('live');
+  const [manualPeriodIndex, setManualPeriodIndex] = useState<number>(
+    () => routineState.settings.periodTimings[0]?.periodIndex ?? 1
+  );
+  const [spotlightIndex, setSpotlightIndex] = useState(0);
+  const [spotlightAuto, setSpotlightAuto] = useState(true);
+  const [showFullLiveBoard, setShowFullLiveBoard] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const activeStudents = useMemo(
     () => students.filter(s => s.status === 'Active'),
     [students]
@@ -92,6 +185,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     [staff]
   );
 
+  /* -------------------- TODAY ATTENDANCE STATS -------------------- */
   const todayAttendanceStats = useMemo(() => {
     const statusByStudentId = new Map<string, AttendanceStatus>();
     const studentByNormSid = new Map<string, StudentRecord>();
@@ -103,7 +197,6 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
       if (norm) studentByNormSid.set(norm, s);
     });
 
-    // 1. Daily register entries for today (Bangladesh local date)
     attendance
       .filter(a => a.date === today)
       .forEach(rec => {
@@ -112,7 +205,6 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         });
       });
 
-    // 2. Merge live QR / OCR logs for today (most recent scan wins)
     const todayLogs = qrLogs
       .filter(l => l.date === today)
       .sort((a, b) => a.scannedAtIso.localeCompare(b.scannedAtIso));
@@ -143,7 +235,6 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     const attended = present + late;
     const pct = totalUniverse > 0 ? Math.round((attended / totalUniverse) * 100) : 0;
 
-    // Class-wise breakdown
     const classMap = new Map<
       string,
       { className: string; total: number; present: number; late: number; absent: number; leave: number }
@@ -214,6 +305,270 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     };
   }, [attendance, qrLogs, activeStudents, today]);
 
+  /* -------------------- LIVE ROUTINE BLOCK COMPUTATION -------------------- */
+  const subjectMap = useMemo(
+    () => new Map(routineState.subjects.map(s => [s.id, s])),
+    [routineState.subjects]
+  );
+  const teacherMap = useMemo(
+    () => new Map(routineState.teachers.map(t => [t.id, t])),
+    [routineState.teachers]
+  );
+
+  const periodTimings = routineState.settings.periodTimings;
+  const workingDays = routineState.settings.workingDays;
+  const parsedWindows = useMemo(() => buildPeriodWindows(periodTimings), [periodTimings]);
+
+  const currentDayEnum = JS_DAY_TO_ENUM[now.getDay()];
+  const isTodayWorkingDay = workingDays.includes(currentDayEnum);
+  const nowSeconds = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const nowMinutesFloat = nowSeconds / 60;
+
+  const liveWindow = useMemo(() => {
+    if (!isTodayWorkingDay) return null;
+    return parsedWindows.find(w => nowMinutesFloat >= w.startMinutes && nowMinutesFloat < w.endMinutes) || null;
+  }, [isTodayWorkingDay, parsedWindows, nowMinutesFloat]);
+
+  const nextUpcomingWindow = useMemo(() => {
+    if (!isTodayWorkingDay) return null;
+    return parsedWindows.find(w => w.startMinutes > nowMinutesFloat) || null;
+  }, [isTodayWorkingDay, parsedWindows, nowMinutesFloat]);
+
+  const activeDay: DayOfWeek =
+    isTodayWorkingDay ? currentDayEnum : workingDays[0] || 'Sunday';
+
+  const activePeriod = useMemo(() => {
+    if (routineInspectMode === 'manual') {
+      return periodTimings.find(p => p.periodIndex === manualPeriodIndex) || periodTimings[0] || null;
+    }
+    return liveWindow?.period || null;
+  }, [routineInspectMode, liveWindow, manualPeriodIndex, periodTimings]);
+
+  const nextTeachingPeriod = useMemo(() => {
+    if (activePeriod) {
+      return (
+        periodTimings.find(p => p.periodIndex > activePeriod.periodIndex && !p.isBreak && !p.isLocked) ||
+        null
+      );
+    }
+    if (routineInspectMode === 'live' && nextUpcomingWindow) {
+      return nextUpcomingWindow.period;
+    }
+    return null;
+  }, [activePeriod, routineInspectMode, nextUpcomingWindow, periodTimings]);
+
+  const routineTelemetry = useMemo(() => {
+    if (routineInspectMode === 'manual' && activePeriod) {
+      const win = parsedWindows.find(w => w.period.periodIndex === activePeriod.periodIndex);
+      return {
+        mode: activePeriod.isBreak || activePeriod.isLocked ? ('break' as const) : ('preview' as const),
+        progressPct: 100,
+        countdown: win ? `${Math.round(win.endMinutes - win.startMinutes)}m` : '--:--',
+        subLabel: `${activePeriod.startTime} – ${activePeriod.endTime}`,
+      };
+    }
+    if (!isTodayWorkingDay) {
+      return {
+        mode: 'holiday' as const,
+        progressPct: 0,
+        countdown: 'OFF',
+        subLabel: tr(lang, 'সাপ্তাহিক ছুটি', 'Weekly Holiday'),
+      };
+    }
+    if (liveWindow) {
+      const startSec = liveWindow.startMinutes * 60;
+      const endSec = liveWindow.endMinutes * 60;
+      const totalSec = Math.max(1, endSec - startSec);
+      const elapsed = Math.max(0, Math.min(totalSec, nowSeconds - startSec));
+      const rem = Math.max(0, endSec - nowSeconds);
+      const isBrk = Boolean(liveWindow.period.isBreak || liveWindow.period.isLocked);
+      return {
+        mode: isBrk ? ('break' as const) : ('live' as const),
+        progressPct: Math.min(100, Math.max(0, (elapsed / totalSec) * 100)),
+        countdown: formatCountdown(rem),
+        subLabel: isBrk ? tr(lang, 'বিরতি চলছে', 'Tiffin Break') : tr(lang, 'বাকি সময়', 'Remaining'),
+      };
+    }
+    if (nextUpcomingWindow) {
+      const rem = Math.max(0, nextUpcomingWindow.startMinutes * 60 - nowSeconds);
+      return {
+        mode: 'upcoming' as const,
+        progressPct: 0,
+        countdown: formatCountdown(rem),
+        subLabel: `${nextUpcomingWindow.period.label} ${tr(lang, 'শুরু হতে', 'starts in')}`,
+      };
+    }
+    return {
+      mode: 'off_hours' as const,
+      progressPct: 0,
+      countdown: 'DONE',
+      subLabel: tr(lang, 'বিদ্যালয় সময় সমাপ্ত', 'Classes ended'),
+    };
+  }, [routineInspectMode, activePeriod, parsedWindows, isTodayWorkingDay, liveWindow, nextUpcomingWindow, nowSeconds, lang]);
+
+  const orderedSections = useMemo(() => {
+    const sortedClasses = [...routineState.classes].sort(
+      (a, b) => extractClassOrder(a) - extractClassOrder(b)
+    );
+    const list: Array<{
+      key: string;
+      cls: SchoolClass;
+      section: SchoolClass['sections'][number];
+      isBreak: boolean;
+      isDismissed: boolean;
+      currentEntries: Array<{
+        id: string;
+        subjectName: string;
+        subjectColor: string;
+        teacherName: string;
+        teacherInitials?: string;
+        room?: string;
+      }>;
+      nextEntries: Array<{
+        id: string;
+        subjectName: string;
+        teacherName: string;
+      }>;
+    }> = [];
+
+    const isBreak = Boolean(activePeriod && (activePeriod.isBreak || activePeriod.isLocked));
+    const isOffline = routineInspectMode === 'live' && (!isTodayWorkingDay || !activePeriod);
+
+    for (const cls of sortedClasses) {
+      for (const sec of cls.sections) {
+        const dismissed = Boolean(
+          activePeriod &&
+            !isBreak &&
+            isSlotDismissed(cls, activeDay, activePeriod.periodIndex, sec.id, workingDays)
+        );
+
+        const rawCur =
+          activePeriod && !isBreak && !dismissed && !isOffline
+            ? routineState.entries.filter(
+                e =>
+                  e.classId === cls.id &&
+                  e.sectionId === sec.id &&
+                  e.day === activeDay &&
+                  e.periodIndex === activePeriod.periodIndex
+              )
+            : [];
+
+        const rawNext = nextTeachingPeriod
+          ? routineState.entries.filter(
+              e =>
+                e.classId === cls.id &&
+                e.sectionId === sec.id &&
+                e.day === activeDay &&
+                e.periodIndex === nextTeachingPeriod.periodIndex
+            )
+          : [];
+
+        list.push({
+          key: `${cls.id}_${sec.id}`,
+          cls,
+          section: sec,
+          isBreak,
+          isDismissed: dismissed,
+          currentEntries: rawCur.map(e => {
+            const sub = subjectMap.get(e.subjectId);
+            const tchr = teacherMap.get(e.teacherId);
+            return {
+              id: e.id,
+              subjectName: sub?.name || 'Subject',
+              subjectColor: sub?.color || '#145343',
+              teacherName: tchr?.name || tr(lang, 'নির্ধারিত নয়', 'Unassigned'),
+              teacherInitials: tchr?.initials,
+              room: e.room || sec.roomNumber,
+            };
+          }),
+          nextEntries: rawNext.map(e => {
+            const sub = subjectMap.get(e.subjectId);
+            const tchr = teacherMap.get(e.teacherId);
+            return {
+              id: e.id,
+              subjectName: sub?.name || 'Subject',
+              teacherName: tchr?.name || tr(lang, 'নির্ধারিত নয়', 'Unassigned'),
+            };
+          }),
+        });
+      }
+    }
+    return list;
+  }, [
+    routineState.classes,
+    routineState.entries,
+    activePeriod,
+    activeDay,
+    workingDays,
+    nextTeachingPeriod,
+    routineInspectMode,
+    isTodayWorkingDay,
+    subjectMap,
+    teacherMap,
+    lang,
+  ]);
+
+  const routineCampusMetrics = useMemo(() => {
+    let runningSections = 0;
+    let dismissedSections = 0;
+    const activeTeacherIds = new Set<string>();
+    const isBreak = Boolean(activePeriod && (activePeriod.isBreak || activePeriod.isLocked));
+    const isOffline = routineInspectMode === 'live' && (!isTodayWorkingDay || !activePeriod);
+
+    for (const cls of routineState.classes) {
+      for (const sec of cls.sections) {
+        if (isOffline || isBreak || !activePeriod) continue;
+        if (isSlotDismissed(cls, activeDay, activePeriod.periodIndex, sec.id, workingDays)) {
+          dismissedSections++;
+          continue;
+        }
+        const cur = routineState.entries.filter(
+          e =>
+            e.classId === cls.id &&
+            e.sectionId === sec.id &&
+            e.day === activeDay &&
+            e.periodIndex === activePeriod.periodIndex
+        );
+        if (cur.length > 0) {
+          runningSections++;
+          cur.forEach(e => {
+            if (e.teacherId) activeTeacherIds.add(e.teacherId);
+          });
+        }
+      }
+    }
+
+    return {
+      totalSections: orderedSections.length,
+      runningSections,
+      dismissedSections,
+      teachersInClass: activeTeacherIds.size,
+      freeTeachers: Math.max(0, routineState.teachers.length - activeTeacherIds.size),
+    };
+  }, [
+    routineState.classes,
+    routineState.entries,
+    routineState.teachers.length,
+    orderedSections.length,
+    activePeriod,
+    activeDay,
+    workingDays,
+    routineInspectMode,
+    isTodayWorkingDay,
+  ]);
+
+  useEffect(() => {
+    if (!spotlightAuto || orderedSections.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setSpotlightIndex(i => (i + 1) % orderedSections.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [spotlightAuto, orderedSections.length]);
+
+  const currentSpotlight =
+    orderedSections[spotlightIndex % Math.max(1, orderedSections.length)] || null;
+
+  /* -------------------- FINANCE & DISTRIBUTION -------------------- */
   const monthlyCollection = useMemo(() => {
     return feePayments
       .filter(p => p.paymentDate.startsWith(currentMonth))
@@ -238,25 +593,44 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     return diffDays >= (settings.backupReminderDays || 7);
   }, [settings]);
 
+  const liveClockStr = now.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+
+  // Circular SVG Ring helpers (42px radius for compact 68px rings)
+  const attRadius = 28;
+  const attCirc = 2 * Math.PI * attRadius;
+  const attOffset = attCirc - (todayAttendanceStats.pct / 100) * attCirc;
+
+  const periodRadius = 28;
+  const periodCirc = 2 * Math.PI * periodRadius;
+  const periodOffset =
+    routineTelemetry.mode === 'live' || routineTelemetry.mode === 'break'
+      ? periodCirc - (routineTelemetry.progressPct / 100) * periodCirc
+      : periodCirc;
+
   return (
-    <div className="space-y-6">
-      {/* Backup Safety Reminder */}
+    <div className="space-y-4">
+      {/* Compact Offline Backup Reminder */}
       {backupOverdue && (
-        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rounded-xl border border-amber-300/90 dark:border-amber-800 bg-amber-50/95 dark:bg-amber-950/35 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="text-xs text-amber-900 dark:text-amber-200">
             <span className="font-bold">
-              {tr(lang, 'অফলাইন ব্যাকআপ সতর্কতা: ', 'Offline Backup Reminder: ')}
-            </span>
+              {tr(lang, 'অফলাইন ব্যাকআপ সতর্কতা:', 'Backup Reminder:')}
+            </span>{' '}
             {tr(
               lang,
-              'সকল তথ্য আপনার ব্রাউজারের লোকাল ডেটাবেসে সংরক্ষিত আছে। অ্যাপ আনইনস্টল বা ব্রাউজার ডেটা ক্লিয়ার করলে তথ্য মুছে যেতে পারে — নিয়মিত ব্যাকআপ ডাউনলোড করুন।',
-              'All records are stored locally in your browser database. Uninstalling or clearing browser data removes local data unless you download a backup.'
+              'সকল তথ্য ব্রাউজার ডেটাবেসে সংরক্ষিত—নিরাপত্তার জন্য নিয়মিত ব্যাকআপ ডাউনলোড করুন।',
+              'Records are stored locally—download a backup regularly for safety.'
             )}
           </div>
           <button
             type="button"
             onClick={() => onNavigateModule('backup')}
-            className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 self-start sm:self-auto"
           >
             <DatabaseBackup className="w-3.5 h-3.5" />
             <span>{tr(lang, 'এখনই ব্যাকআপ নিন', 'Backup Now')}</span>
@@ -264,32 +638,32 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </div>
       )}
 
-      {/* Primary Institutional Header: School Name, EIIN, School Code & Quick Portal */}
-      <section className="rounded-2xl border border-[#bfd5cc] dark:border-emerald-500/20 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 sm:p-6 shadow-[0_8px_28px_-18px_rgba(15,23,42,0.12)]">
-        <div className={`flex ${isMobileView ? 'flex-col gap-4' : 'flex-col lg:flex-row lg:items-center justify-between gap-5'}`}>
-          <div className="flex items-start gap-4 min-w-0">
+      {/* 1. CLEAN INSTITUTIONAL HEADER (School Info Intact — Smart Routine & Proxy buttons removed) */}
+      <section className="rounded-2xl border border-[#bfd5cc] dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 shadow-[0_8px_28px_-18px_rgba(15,23,42,0.12)]">
+        <div className={`flex ${isMobileView ? 'flex-col gap-3.5' : 'flex-col lg:flex-row lg:items-center justify-between gap-4'}`}>
+          <div className="flex items-start gap-3.5 sm:gap-4 min-w-0 flex-1">
             {profile?.logoDataUrl ? (
               <img
                 src={profile.logoDataUrl}
                 alt={profile.nameEn || 'School Logo'}
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-contain border border-stone-200 dark:border-slate-700 bg-white p-1 shrink-0"
+                className="w-14 h-14 sm:w-18 sm:h-18 rounded-xl object-contain border border-stone-200 dark:border-slate-700 bg-white p-1 shrink-0"
               />
             ) : (
-              <SchoolCrestLogo className="w-16 h-16 sm:w-20 sm:h-20 shrink-0" />
+              <SchoolCrestLogo className="w-14 h-14 sm:w-18 sm:h-18 shrink-0" />
             )}
 
-            <div className="space-y-2 min-w-0 flex-1">
+            <div className="space-y-1.5 min-w-0 flex-1">
               <div>
-                <h2 className="text-xl sm:text-2xl font-bold text-stone-900 dark:text-white tracking-tight truncate">
+                <h2 className="text-lg sm:text-2xl font-bold text-stone-900 dark:text-white tracking-tight truncate">
                   {lang === 'bn'
                     ? profile?.nameBn || profile?.nameEn || 'আইকন ড্রিমস স্কুল অ্যান্ড কলেজ'
                     : profile?.nameEn || profile?.nameBn || 'Icon Dreams School and College'}
                 </h2>
-                <div className="text-xs sm:text-sm font-medium text-[#145343] dark:text-emerald-400 truncate mt-0.5">
-                  {lang === 'bn'
-                    ? profile?.nameEn
-                    : profile?.nameBn}
-                </div>
+                {(lang === 'bn' ? profile?.nameEn : profile?.nameBn) && (
+                  <div className="text-xs sm:text-sm font-medium text-[#145343] dark:text-emerald-400 truncate">
+                    {lang === 'bn' ? profile?.nameEn : profile?.nameBn}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-600 dark:text-slate-300">
@@ -318,13 +692,14 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-5 gap-y-2 pt-2 border-t border-stone-100 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-stone-100 dark:border-slate-800 text-xs">
                 <div>
                   <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'EIIN নং:', 'EIIN:')} </span>
                   <strong className="font-mono tabular-nums text-stone-900 dark:text-white">
                     {profile?.eiin || tr(lang, 'নির্ধারিত নয়', 'Not Set')}
                   </strong>
                 </div>
+                <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
                 <div>
                   <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'স্কুল কোড:', 'School Code:')} </span>
                   <strong className="font-mono tabular-nums text-stone-900 dark:text-white">
@@ -332,15 +707,20 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                   </strong>
                 </div>
                 {profile?.mpoCode && (
-                  <div>
-                    <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'এমপিও কোড:', 'MPO Code:')} </span>
-                    <strong className="font-mono tabular-nums text-stone-900 dark:text-white">{profile.mpoCode}</strong>
-                  </div>
+                  <>
+                    <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <div>
+                      <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'এমপিও কোড:', 'MPO Code:')} </span>
+                      <strong className="font-mono tabular-nums text-stone-900 dark:text-white">{profile.mpoCode}</strong>
+                    </div>
+                  </>
                 )}
+                <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
                 <div>
                   <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'বোর্ড:', 'Board:')} </span>
                   <strong className="text-stone-900 dark:text-white">{profile?.educationBoard || 'Dhaka'}</strong>
                 </div>
+                <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
                 <div>
                   <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'স্থাপিত:', 'Est:')} </span>
                   <strong className="font-mono tabular-nums text-stone-900 dark:text-white">
@@ -348,43 +728,42 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                   </strong>
                 </div>
                 {profile?.mediumVersion && (
-                  <div>
-                    <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'মাধ্যম:', 'Version:')} </span>
-                    <strong className="text-stone-900 dark:text-white">{profile.mediumVersion}</strong>
-                  </div>
+                  <>
+                    <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <div>
+                      <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'মাধ্যম:', 'Version:')} </span>
+                      <strong className="text-stone-900 dark:text-white">{profile.mediumVersion}</strong>
+                    </div>
+                  </>
                 )}
                 {profile?.shiftMode && (
-                  <div>
-                    <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'শিফট:', 'Shift:')} </span>
-                    <strong className="text-stone-900 dark:text-white">{profile.shiftMode}</strong>
-                  </div>
+                  <>
+                    <span className="text-stone-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <div>
+                      <span className="text-stone-500 dark:text-slate-400">{tr(lang, 'শিফট:', 'Shift:')} </span>
+                      <strong className="text-stone-900 dark:text-white">{profile.shiftMode}</strong>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onLaunchSmartManagement('classes')}
-              className="px-4 py-2.5 rounded-xl bg-[#145343] hover:bg-[#0f3f33] dark:bg-emerald-700 dark:hover:bg-emerald-600 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span>{tr(lang, 'স্মার্ট রুটিন ম্যানেজমেন্ট', 'Smart Routine Management')}</span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onLaunchSmartManagement('proxy')}
-              className="px-3.5 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-[#f7f5f0] dark:bg-slate-800 hover:bg-stone-200/70 dark:hover:bg-slate-700 text-stone-800 dark:text-slate-100 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Users className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-              <span>{tr(lang, 'প্রক্সি (বদলি)', 'Proxy Manager')}</span>
-            </button>
+          <div className="flex items-center justify-between lg:flex-col lg:items-end gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-stone-100 dark:border-slate-800">
+            <div className="lg:text-right">
+              <div className="text-xs font-bold text-[#145343] dark:text-emerald-400 flex items-center lg:justify-end gap-1.5">
+                <Calendar className="w-3.5 h-3.5" />
+                <span>{BENGALI_DAY_NAMES[currentDayEnum] || currentDayEnum} · {today}</span>
+              </div>
+              <div className="text-base sm:text-lg font-mono font-bold text-stone-900 dark:text-white tabular-nums mt-0.5">
+                {liveClockStr} <span className="text-[10px] font-semibold text-[#c89226]">BDT</span>
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => onNavigateModule('settings')}
-              className="px-3 py-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
               title={tr(lang, 'প্রতিষ্ঠানের তথ্য সম্পাদনা করুন', 'Edit School Info')}
             >
               <Edit2 className="w-3.5 h-3.5 text-[#145343] dark:text-emerald-400" />
@@ -394,430 +773,848 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </div>
       </section>
 
-      {/* Key Operational Metrics (Tabular Numerals) */}
-      <div className={`grid ${isMobileView ? 'grid-cols-2 gap-3' : 'grid-cols-2 lg:grid-cols-4 gap-4'}`}>
+      {/* 2. AT-A-GLANCE 4-COLUMN COMMAND KPI STRIP */}
+      <div className={`grid ${isMobileView ? 'grid-cols-2 gap-3' : 'grid-cols-2 lg:grid-cols-4 gap-3.5'}`}>
         <button
           type="button"
           onClick={() => onNavigateModule('students')}
-          className="text-left rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 hover:border-[#145343]/50 transition-colors"
+          className="group text-left rounded-xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 hover:border-[#145343]/60 hover:-translate-y-0.5 transition-all"
         >
-          <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs font-semibold text-stone-500 dark:text-slate-400">
             <span>{tr(lang, 'সক্রিয় শিক্ষার্থী', 'Active Students')}</span>
-            <GraduationCap className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
+            <span className="w-7 h-7 rounded-lg bg-[#eef5f2] dark:bg-emerald-950/60 flex items-center justify-center">
+              <GraduationCap className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
+          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
             {formatNum(activeStudents.length, lang)}
           </div>
-          <div className="mt-1 text-xs text-stone-500 dark:text-slate-400">
-            {tr(lang, `মোট নিবন্ধিত: ${formatNum(students.length, lang)}`, `Total enrolled: ${students.length}`)}
+          <div className="mt-1 text-[11px] text-stone-500 dark:text-slate-400">
+            {tr(lang, `মোট নিবন্ধিত: ${formatNum(students.length, lang)} · ${formatNum(routineState.classes.length, lang)} শ্রেণি`, `Enrolled: ${students.length} · ${routineState.classes.length} classes`)}
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateModule('staff')}
-          className="text-left rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 hover:border-[#145343]/50 transition-colors"
+          className="group text-left rounded-xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 hover:border-teal-600/60 hover:-translate-y-0.5 transition-all"
         >
-          <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs font-semibold text-stone-500 dark:text-slate-400">
             <span>{tr(lang, 'শিক্ষক ও কর্মচারী', 'Teachers & Staff')}</span>
-            <Users className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <span className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 flex items-center justify-center">
+              <Users className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
+          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
             {formatNum(activeStaff.length, lang)}
           </div>
-          <div className="mt-1 text-xs text-stone-500 dark:text-slate-400">
-            {tr(lang, `মোট স্টাফ: ${formatNum(staff.length, lang)}`, `Total staff: ${staff.length}`)}
+          <div className="mt-1 text-[11px] text-stone-500 dark:text-slate-400 font-mono tabular-nums">
+            {tr(
+              lang,
+              `ক্লাসে: ${formatNum(routineCampusMetrics.teachersInClass, lang)} · ফ্রি: ${formatNum(routineCampusMetrics.freeTeachers, lang)}`,
+              `In class: ${routineCampusMetrics.teachersInClass} · Free: ${routineCampusMetrics.freeTeachers}`
+            )}
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateModule('attendance')}
-          className="text-left rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 hover:border-[#145343]/50 transition-colors"
+          className="group text-left rounded-xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 hover:border-emerald-600/60 hover:-translate-y-0.5 transition-all"
         >
-          <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs font-semibold text-stone-500 dark:text-slate-400">
             <span>{tr(lang, 'আজকের উপস্থিতি', "Today's Attendance")}</span>
-            <ClipboardCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            <span className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center">
+              <ClipboardCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
-            {formatNum(todayAttendanceStats.pct, lang)}%
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#145343] dark:text-emerald-400">
+              {formatNum(todayAttendanceStats.pct, lang)}%
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-slate-400">
+              {formatNum(todayAttendanceStats.attended, lang)}/{formatNum(todayAttendanceStats.total, lang)}
+            </span>
           </div>
-          <div className="mt-1 text-xs text-stone-500 dark:text-slate-400">
-            {todayAttendanceStats.marked > 0
-              ? tr(
-                  lang,
-                  `${formatNum(todayAttendanceStats.attended, lang)} / ${formatNum(todayAttendanceStats.total, lang)} উপস্থিত (${formatNum(todayAttendanceStats.marked, lang)} চিহ্নিত)`,
-                  `${todayAttendanceStats.attended} / ${todayAttendanceStats.total} present (${todayAttendanceStats.marked} marked)`
-                )
-              : tr(lang, 'আজকের হাজিরা এখনও নেওয়া হয়নি', 'Not marked yet today')}
+          <div className="mt-2 h-1.5 w-full rounded-full bg-stone-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-emerald-600 dark:bg-emerald-400 rounded-full transition-all duration-300"
+              style={{ width: `${todayAttendanceStats.pct}%` }}
+            />
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigateModule('fees')}
-          className="text-left rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 hover:border-[#145343]/50 transition-colors"
+          className="group text-left rounded-xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 hover:border-amber-600/60 hover:-translate-y-0.5 transition-all"
         >
-          <div className="flex items-center justify-between text-xs text-stone-500 dark:text-slate-400">
-            <span>{tr(lang, 'চলতি মাসের ফি আদায়', 'Monthly Fee Collection')}</span>
-            <CreditCard className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+          <div className="flex items-center justify-between text-xs font-semibold text-stone-500 dark:text-slate-400">
+            <span>{tr(lang, 'চলতি মাসের ফি আদায়', 'Monthly Collection')}</span>
+            <span className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center">
+              <CreditCard className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+            </span>
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
+          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-stone-900 dark:text-white">
             ৳{formatNum(monthlyCollection.toLocaleString(), lang)}
           </div>
-          <div className="mt-1 text-xs text-stone-500 dark:text-slate-400">
-            {tr(lang, `মোট রশিদ: ${formatNum(feePayments.length, lang)}টি`, `Total receipts: ${feePayments.length}`)}
+          <div className="mt-1 text-[11px] text-stone-500 dark:text-slate-400">
+            {tr(lang, `মোট রশিদ: ${formatNum(feePayments.length, lang)}টি`, `Receipts: ${feePayments.length}`)}
           </div>
         </button>
       </div>
 
-      {/* Live Today Attendance & Smart Scanner Feed */}
-      <section className="rounded-2xl border border-stone-200/90 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
-              <ClipboardCheck className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
-              <span>{tr(lang, 'আজকের উপস্থিতি ও লাইভ স্ক্যান সারসংক্ষেপ', "Today's Live Attendance & Scan Feed")}</span>
-              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-slate-300">
-                {today}
-              </span>
-            </h3>
-            <p className="text-xs text-stone-500 dark:text-slate-400">
-              {tr(
-                lang,
-                'QR ও ID ক্যামেরা স্ক্যানার থেকে প্রাপ্ত উপস্থিতি সরাসরি এখানে এবং হাজিরা মডিউলে সিঙ্ক হয়',
-                'Live sync from Smart QR, Smart ID Camera & Manual Attendance registers'
-              )}
-            </p>
-          </div>
+      {/* 3. CORE SIDE-BY-SIDE BENTO BLOCKS: LIVE ATTENDANCE (LEFT) | LIVE ROUTINE (RIGHT) */}
+      <div className={`grid ${isMobileView ? 'grid-cols-1 gap-4' : 'grid-cols-1 xl:grid-cols-12 gap-4 items-stretch'}`}>
+        {/* LEFT BLOCK: TODAY'S ATTENDANCE & SMART SCANNER MONITOR */}
+        <section
+          className={`${
+            isMobileView ? '' : 'xl:col-span-6'
+          } rounded-2xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 flex flex-col justify-between gap-4`}
+        >
+          <div className="space-y-4">
+            {/* Block Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-[#145343] dark:text-emerald-400 shrink-0" />
+                  <span>{tr(lang, 'আজকের উপস্থিতি ও লাইভ স্ক্যান', "Today's Live Attendance")}</span>
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5">
+                  {tr(lang, 'QR, ID ক্যামেরা ও দৈনিক রেজিস্টারের সমন্বিত তথ্য', 'Live QR, ID Camera & Daily Register sync')} ·{' '}
+                  <span className="font-mono tabular-nums">{today}</span>
+                </p>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onNavigateModule('ocr-scanner')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <ScanText className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'ID ক্যামেরা', 'ID Scan')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateModule('qr-scanner')}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-700/70 text-emerald-800 dark:text-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'QR স্ক্যান', 'QR Scan')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateModule('attendance')}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <span>{tr(lang, 'হাজিরা', 'Register')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Circular Attendance Gauge + 5 Status Counters */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3.5">
+              <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-[#f7f5f0]/80 dark:bg-slate-900/70 border border-stone-200/80 dark:border-slate-800 shrink-0">
+                <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
+                  <svg className="w-16 h-16 -rotate-90" viewBox="0 0 72 72" aria-hidden="true">
+                    <circle
+                      cx="36"
+                      cy="36"
+                      r={attRadius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="6"
+                      className="text-stone-200 dark:text-slate-800"
+                    />
+                    <circle
+                      cx="36"
+                      cy="36"
+                      r={attRadius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="6"
+                      strokeLinecap="round"
+                      strokeDasharray={attCirc}
+                      strokeDashoffset={attOffset}
+                      className="text-emerald-600 dark:text-emerald-400 transition-[stroke-dashoffset] duration-500 ease-out"
+                    />
+                  </svg>
+                  <span className="absolute text-xs font-mono font-extrabold text-stone-900 dark:text-white tabular-nums">
+                    {formatNum(todayAttendanceStats.pct, lang)}%
+                  </span>
+                </div>
+                <div className="text-xs">
+                  <div className="font-bold text-stone-900 dark:text-white">
+                    {tr(lang, 'উপস্থিতির হার', 'Attendance Rate')}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-slate-400 mt-0.5">
+                    {formatNum(todayAttendanceStats.attended, lang)} / {formatNum(todayAttendanceStats.total, lang)} {tr(lang, 'জন', '')}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 grid grid-cols-5 gap-1.5 text-center text-xs">
+                {[
+                  {
+                    label: tr(lang, 'উপস্থিত', 'Present'),
+                    val: todayAttendanceStats.present,
+                    cls: 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/75 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300',
+                  },
+                  {
+                    label: tr(lang, 'বিলম্ব', 'Late'),
+                    val: todayAttendanceStats.late,
+                    cls: 'border-amber-200 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300',
+                  },
+                  {
+                    label: tr(lang, 'অনুপস্থিত', 'Absent'),
+                    val: todayAttendanceStats.absent,
+                    cls: 'border-rose-200 dark:border-rose-800/80 bg-rose-50/75 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300',
+                  },
+                  {
+                    label: tr(lang, 'ছুটি', 'Leave'),
+                    val: todayAttendanceStats.leave,
+                    cls: 'border-sky-200 dark:border-sky-800/80 bg-sky-50/75 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300',
+                  },
+                  {
+                    label: tr(lang, 'বাকি', 'Pending'),
+                    val: todayAttendanceStats.unmarked,
+                    cls: 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-slate-300',
+                  },
+                ].map(item => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => onNavigateModule('attendance')}
+                    className={`rounded-xl border px-1.5 py-2 transition hover:opacity-90 ${item.cls}`}
+                  >
+                    <div className="text-[10px] font-semibold truncate">{item.label}</div>
+                    <div className="text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 leading-tight">
+                      {formatNum(item.val, lang)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Class-wise Breakdown & Live Scan Feed Side-by-Side */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-stone-200/75 dark:border-slate-800">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-stone-700 dark:text-slate-200">
+                    {tr(lang, 'শ্রেণিভিত্তিক উপস্থিতি', 'Class-wise Today')}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-stone-500">
+                    {formatNum(todayAttendanceStats.classBreakdown.length, lang)} {tr(lang, 'শ্রেণি', 'cls')}
+                  </span>
+                </div>
+                {todayAttendanceStats.classBreakdown.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500">
+                    {tr(lang, 'কোনো সক্রিয় শ্রেণি পাওয়া যায়নি।', 'No active classes found.')}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {todayAttendanceStats.classBreakdown.map(cls => {
+                      const att = cls.present + cls.late;
+                      const pct = cls.total > 0 ? Math.round((att / cls.total) * 100) : 0;
+                      return (
+                        <button
+                          key={cls.className}
+                          type="button"
+                          onClick={() => onNavigateModule('attendance')}
+                          className="w-full text-left rounded-lg border border-stone-200/80 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-900/50 hover:border-[#145343]/50 px-2.5 py-1.5 text-xs space-y-1 transition"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-stone-800 dark:text-slate-100 truncate">
+                              {cls.className}
+                            </span>
+                            <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-slate-300 shrink-0">
+                              <strong className="text-emerald-700 dark:text-emerald-400">{formatNum(att, lang)}</strong>/{formatNum(cls.total, lang)} ({formatNum(pct, lang)}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-stone-700 dark:text-slate-200">
+                    {tr(lang, 'সাম্প্রতিক লাইভ স্ক্যান', 'Recent Live Scans')}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-stone-500">
+                    {formatNum(todayAttendanceStats.recentScans.length, lang)} {tr(lang, 'টি', 'items')}
+                  </span>
+                </div>
+                {todayAttendanceStats.recentScans.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400 space-y-2">
+                    <p>
+                      {tr(
+                        lang,
+                        'আজ এখনো কোনো QR বা ID ক্যামেরা স্ক্যান হয়নি।',
+                        'No QR or ID Camera scans recorded today yet.'
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateModule('ocr-scanner')}
+                      className="text-xs font-semibold text-[#145343] dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <ScanText className="w-3.5 h-3.5" />
+                      <span>{tr(lang, 'স্ক্যানার চালু করুন', 'Open Scanner')}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-stone-100 dark:divide-slate-800 rounded-xl border border-stone-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 max-h-56 overflow-y-auto">
+                    {todayAttendanceStats.recentScans.map(log => {
+                      const method = log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual';
+                      const badgeCls =
+                        log.status === 'Present'
+                          ? 'bg-emerald-600 text-white'
+                          : log.status === 'Late'
+                          ? 'bg-amber-500 text-slate-950'
+                          : log.status === 'Absent'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-sky-600 text-white';
+                      return (
+                        <div key={log.id} className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-stone-900 dark:text-white truncate">
+                              {lang === 'bn' ? log.studentNameBn || log.studentNameEn : log.studentNameEn}
+                            </div>
+                            <div className="text-[10px] text-stone-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                              {log.studentId} · {log.className} ({log.sectionName}) · {log.scanTime} · {method}
+                            </div>
+                          </div>
+                          <span className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>
+                            {log.status}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* RIGHT BLOCK: LIVE ROUTINE & CAMPUS MONITOR */}
+        <section
+          className={`${
+            isMobileView ? '' : 'xl:col-span-6'
+          } rounded-2xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 flex flex-col justify-between gap-4`}
+        >
+          <div className="space-y-4">
+            {/* Block Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-[#145343] dark:text-emerald-400 shrink-0" />
+                  <span>{tr(lang, 'লাইভ রুটিন ও ক্যাম্পাস মনিটর', 'Live Routine Monitor')}</span>
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5">
+                  {BENGALI_DAY_NAMES[activeDay] || activeDay} ·{' '}
+                  {activePeriod
+                    ? `${activePeriod.label} (${activePeriod.startTime} – ${activePeriod.endTime})`
+                    : tr(lang, 'বিদ্যালয় সময়ের বাইরে', 'Outside class hours')}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowFullLiveBoard(v => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border font-semibold flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    showFullLiveBoard
+                      ? 'bg-[#145343] text-white border-[#145343]'
+                      : 'border-[#bfd5cc] dark:border-emerald-800 bg-[#eef5f2] dark:bg-emerald-950/50 text-[#145343] dark:text-emerald-300 hover:bg-[#e1efe9]'
+                  }`}
+                >
+                  {showFullLiveBoard ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  <span>{tr(lang, showFullLiveBoard ? 'বোর্ড সংক্ষিপ্ত করুন' : 'পূর্ণ লাইভ বোর্ড', showFullLiveBoard ? 'Hide Full Board' : 'Full Live Board')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLaunchSmartManagement('live')}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <span>{tr(lang, 'ওয়ার্কস্পেস', 'Workspace')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Period Countdown Gauge + 4 Campus Stats */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3.5">
+              <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-gradient-to-br from-[#0e2d24] to-[#081a15] dark:from-[#0b231b] dark:to-[#07131a] border border-[#1f5143]/80 dark:border-emerald-500/30 text-white shrink-0">
+                <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
+                  <svg className="w-16 h-16 -rotate-90" viewBox="0 0 72 72" aria-hidden="true">
+                    <circle
+                      cx="36"
+                      cy="36"
+                      r={periodRadius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="6"
+                      className="text-white/15"
+                    />
+                    <circle
+                      cx="36"
+                      cy="36"
+                      r={periodRadius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="6"
+                      strokeLinecap="round"
+                      strokeDasharray={periodCirc}
+                      strokeDashoffset={periodOffset}
+                      className={`transition-[stroke-dashoffset] duration-700 ease-out ${
+                        routineTelemetry.mode === 'break' ? 'text-amber-400' : 'text-emerald-400'
+                      }`}
+                    />
+                  </svg>
+                  <Clock className="w-4 h-4 text-emerald-300 absolute" />
+                </div>
+                <div className="text-xs min-w-[92px]">
+                  <div className="text-[10px] text-emerald-200/80 font-semibold">
+                    {routineTelemetry.subLabel}
+                  </div>
+                  <div className="text-lg font-mono font-extrabold text-white tabular-nums leading-tight mt-0.5">
+                    {routineTelemetry.countdown}
+                  </div>
+                  <div className="text-[10px] font-mono text-[#dfb053] mt-0.5">
+                    {routineInspectMode === 'live' ? tr(lang, 'লাইভ', 'LIVE') : tr(lang, 'প্রিভিউ', 'PREVIEW')}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 grid grid-cols-4 gap-1.5 text-center text-xs">
+                <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50/75 dark:bg-slate-900/60 px-1.5 py-2">
+                  <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 truncate">
+                    {tr(lang, 'চলমান ক্লাস', 'Running')}
+                  </div>
+                  <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[#145343] dark:text-emerald-400 mt-0.5">
+                    {formatNum(routineCampusMetrics.runningSections, lang)}
+                    <span className="text-[10px] font-normal text-stone-400">/{formatNum(routineCampusMetrics.totalSections, lang)}</span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50/75 dark:bg-slate-900/60 px-1.5 py-2">
+                  <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 truncate">
+                    {tr(lang, 'ক্লাসে শিক্ষক', 'In Class')}
+                  </div>
+                  <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-stone-900 dark:text-white mt-0.5">
+                    {formatNum(routineCampusMetrics.teachersInClass, lang)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 px-1.5 py-2">
+                  <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 truncate">
+                    {tr(lang, 'ফ্রি শিক্ষক', 'Standby')}
+                  </div>
+                  <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                    {formatNum(routineCampusMetrics.freeTeachers, lang)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50/75 dark:bg-slate-900/60 px-1.5 py-2">
+                  <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 truncate">
+                    {tr(lang, 'ছুটি', 'Off')}
+                  </div>
+                  <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-stone-600 dark:text-slate-300 mt-0.5">
+                    {formatNum(routineCampusMetrics.dismissedSections, lang)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Period Selector Strip */}
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+              {routineInspectMode === 'manual' && (
+                <button
+                  type="button"
+                  onClick={() => setRoutineInspectMode('live')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#145343] text-white text-[11px] font-bold flex items-center gap-1 shrink-0"
+                  title={tr(lang, 'লাইভ সময়ে ফিরুন', 'Return to Live')}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{tr(lang, 'লাইভ', 'Live')}</span>
+                </button>
+              )}
+              {periodTimings.map(p => {
+                const isSelected = activePeriod?.periodIndex === p.periodIndex;
+                const isLive = routineInspectMode === 'live' && liveWindow?.period.periodIndex === p.periodIndex;
+                const isBrk = Boolean(p.isBreak || p.isLocked);
+                return (
+                  <button
+                    key={p.periodIndex}
+                    type="button"
+                    onClick={() => {
+                      if (routineInspectMode === 'manual' && manualPeriodIndex === p.periodIndex) {
+                        setRoutineInspectMode('live');
+                      } else {
+                        setRoutineInspectMode('manual');
+                        setManualPeriodIndex(p.periodIndex);
+                      }
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors shrink-0 ${
+                      isLive
+                        ? 'bg-[#145343] text-white border-[#145343]'
+                        : isSelected
+                        ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 border-sky-400 dark:border-sky-600'
+                        : isBrk
+                        ? 'bg-amber-50/70 dark:bg-amber-950/25 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                        : 'bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-slate-300 border-stone-200 dark:border-slate-800 hover:border-[#145343]/50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold leading-none">
+                      {isBrk ? tr(lang, 'টিফিন', 'Break') : `P${p.periodIndex}`}
+                    </div>
+                    <div className={`text-[9px] font-mono tabular-nums mt-0.5 leading-none ${isLive ? 'text-emerald-100' : 'opacity-75'}`}>
+                      {p.startTime}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Interactive Class Spotlight Card (Auto-Cycles + Manual Jump) */}
+            <div className="rounded-xl border border-stone-200/85 dark:border-slate-800 bg-[#f7f5f0]/75 dark:bg-slate-900/55 overflow-hidden">
+              <div className="px-3 py-2 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-stone-800 dark:text-slate-100 truncate">
+                    {tr(lang, 'শ্রেণি স্পটলাইট', 'Class Spotlight')}
+                  </span>
+                  {orderedSections.length > 0 && (
+                    <span className="font-mono text-[11px] text-[#145343] dark:text-emerald-400 font-semibold tabular-nums">
+                      ({(spotlightIndex % orderedSections.length) + 1}/{orderedSections.length})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <select
+                    aria-label="Select Spotlight Class"
+                    value={currentSpotlight?.key || ''}
+                    onChange={e => {
+                      const idx = orderedSections.findIndex(item => item.key === e.target.value);
+                      if (idx >= 0) setSpotlightIndex(idx);
+                    }}
+                    className="max-w-[140px] px-2 py-1 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold"
+                  >
+                    {orderedSections.map(item => (
+                      <option key={item.key} value={item.key}>
+                        {item.cls.name} ({item.section.name})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSpotlightIndex(i => (i - 1 + Math.max(1, orderedSections.length)) % Math.max(1, orderedSections.length))
+                    }
+                    className="p-1 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700"
+                    aria-label="Previous Class"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpotlightAuto(a => !a)}
+                    className={`px-2 py-1 rounded-md border text-[11px] font-bold flex items-center gap-1 ${
+                      spotlightAuto
+                        ? 'bg-[#145343] text-white border-[#145343]'
+                        : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-200 border-stone-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {spotlightAuto ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    <span>{spotlightAuto ? '5s' : tr(lang, 'চালু', 'Play')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpotlightIndex(i => (i + 1) % Math.max(1, orderedSections.length))}
+                    className="p-1 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700"
+                    aria-label="Next Class"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {currentSpotlight ? (
+                <div className="p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
+                  <div className="sm:col-span-4 space-y-1 sm:border-r border-stone-200/80 dark:border-slate-800 sm:pr-3">
+                    <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 flex items-center gap-1">
+                      <DoorOpen className="w-3 h-3 text-[#145343] dark:text-emerald-400" />
+                      <span>{tr(lang, 'শ্রেণি ও রুম', 'Class & Section')}</span>
+                    </div>
+                    <div className="text-base font-extrabold text-stone-900 dark:text-white">
+                      {currentSpotlight.cls.name}
+                    </div>
+                    <div className="text-xs font-semibold text-[#145343] dark:text-emerald-400">
+                      {currentSpotlight.section.name}
+                      {currentSpotlight.section.roomNumber ? ` · রুম ${currentSpotlight.section.roomNumber}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-4 space-y-1 sm:border-r border-stone-200/80 dark:border-slate-800 sm:pr-3">
+                    <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 flex items-center gap-1">
+                      <BookOpen className="w-3 h-3 text-[#145343] dark:text-emerald-400" />
+                      <span>{tr(lang, 'চলমান বিষয়', 'Current Subject')}</span>
+                    </div>
+                    {currentSpotlight.isBreak ? (
+                      <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1.5 pt-0.5">
+                        <Coffee className="w-4 h-4" />
+                        <span>{tr(lang, 'টিফিন বিরতি', 'Tiffin Break')}</span>
+                      </div>
+                    ) : currentSpotlight.isDismissed ? (
+                      <div className="font-semibold text-stone-500 flex items-center gap-1.5 pt-0.5">
+                        <Home className="w-4 h-4" />
+                        <span>{tr(lang, 'শ্রেণি ছুটি', 'Dismissed')}</span>
+                      </div>
+                    ) : currentSpotlight.currentEntries.length > 0 ? (
+                      <div className="space-y-1">
+                        {currentSpotlight.currentEntries.map(item => (
+                          <div key={item.id} className="font-bold text-stone-900 dark:text-white flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: item.subjectColor }}
+                            />
+                            <span className="truncate">{item.subjectName}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-stone-500 dark:text-slate-400 pt-0.5">
+                        {routineInspectMode === 'live' && (!isTodayWorkingDay || !activePeriod)
+                          ? tr(lang, 'চলমান ক্লাস নেই', 'School off hours')
+                          : tr(lang, 'ফাঁকা পিরিয়ড', 'Free period')}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-4 space-y-1">
+                    <div className="text-[10px] font-semibold text-stone-500 dark:text-slate-400 flex items-center gap-1">
+                      <UserCheck className="w-3 h-3 text-[#145343] dark:text-emerald-400" />
+                      <span>{tr(lang, 'শিক্ষক ও পরবর্তী পিরিয়ড', 'Teacher & Next')}</span>
+                    </div>
+                    {currentSpotlight.currentEntries.length > 0 ? (
+                      <div className="space-y-0.5">
+                        {currentSpotlight.currentEntries.map(item => (
+                          <div key={item.id} className="font-bold text-stone-900 dark:text-white truncate">
+                            {item.teacherName}
+                            {item.teacherInitials ? ` (${item.teacherInitials})` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-stone-500 dark:text-slate-400">—</div>
+                    )}
+                    {nextTeachingPeriod && currentSpotlight.nextEntries.length > 0 && (
+                      <div className="text-[11px] text-stone-500 dark:text-slate-400 pt-1 border-t border-stone-200/70 dark:border-slate-800 truncate">
+                        {tr(lang, 'পরবর্তী:', 'Next:')}{' '}
+                        <span className="font-semibold text-stone-700 dark:text-slate-200">
+                          {currentSpotlight.nextEntries[0].subjectName}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 text-xs text-stone-500 text-center">
+                  {tr(lang, 'কোনো শ্রেণি রুটিন পাওয়া যায়নি।', 'No class routine entries found.')}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* OPTIONAL EXPANDABLE FULL CAMPUS LIVE BOARD */}
+      {showFullLiveBoard && (
+        <section className="space-y-2 pt-1">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-sm font-bold text-stone-900 dark:text-white flex items-center gap-2">
+              <Radio className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
+              <span>{tr(lang, 'পূর্ণ ক্যাম্পাস লাইভ বোর্ড', 'Full Campus Live Board')}</span>
+            </h3>
             <button
               type="button"
-              onClick={() => onNavigateModule('ocr-scanner')}
-              className="px-3 py-1.5 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white font-semibold flex items-center gap-1.5"
+              onClick={() => setShowFullLiveBoard(false)}
+              className="px-3 py-1 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-stone-600 dark:text-slate-300 hover:bg-stone-50"
             >
-              <ScanText className="w-3.5 h-3.5" />
-              <span>{tr(lang, 'ID ক্যামেরা স্ক্যান', 'ID Camera')}</span>
+              {tr(lang, 'সংক্ষিপ্ত করুন', 'Collapse')}
             </button>
+          </div>
+          <LiveDashboardView
+            classes={routineState.classes}
+            teachers={routineState.teachers}
+            subjects={routineState.subjects}
+            workingDays={routineState.settings.workingDays}
+            periodTimings={routineState.settings.periodTimings}
+            entries={routineState.entries}
+            settings={{
+              ...routineState.settings,
+              schoolName:
+                lang === 'bn'
+                  ? profile?.nameBn || profile?.nameEn || routineState.settings.schoolName
+                  : profile?.nameEn || profile?.nameBn || routineState.settings.schoolName,
+            }}
+            onSelectClassSection={() => onLaunchSmartManagement('classes')}
+            onSelectTeacher={() => onLaunchSmartManagement('teachers')}
+          />
+        </section>
+      )}
+
+      {/* 4. BALANCED 3-BLOCK BOTTOM ROW: ENROLLMENT | QUICK OPERATIONS | NOTICES & STATUS */}
+      <div className={`grid ${isMobileView ? 'grid-cols-1 gap-4' : 'grid-cols-1 lg:grid-cols-12 gap-4 items-stretch'}`}>
+        {/* Block 1: Class-wise Enrollment */}
+        <div className={`${isMobileView ? '' : 'lg:col-span-4'} rounded-2xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 flex flex-col justify-between gap-3`}>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-stone-900 dark:text-white">
+                  {tr(lang, 'শ্রেণিভিত্তিক শিক্ষার্থী', 'Class-wise Enrollment')}
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                  {tr(lang, 'প্লে থেকে দশম শ্রেণি সক্রিয় তালিকা', 'Active students across classes')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateModule('students')}
+                className="text-xs font-semibold text-[#145343] dark:text-emerald-400 hover:underline flex items-center gap-1 whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'নতুন ভর্তি', 'Admit')}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {classDistribution.map(item => (
+                <div key={item.name} className="flex items-center gap-2.5 text-xs">
+                  <div className="w-18 shrink-0 font-medium text-stone-700 dark:text-slate-300 truncate">
+                    {item.name}
+                  </div>
+                  <div className="flex-1 h-4 rounded bg-stone-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-[#145343] dark:bg-emerald-600 rounded transition-all duration-300"
+                      style={{ width: `${Math.max(item.count > 0 ? 5 : 0, (item.count / maxClassCount) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="w-8 text-right font-mono tabular-nums font-semibold text-stone-800 dark:text-slate-200">
+                    {formatNum(item.count, lang)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Block 2: Quick Operations Portal */}
+        <div className={`${isMobileView ? '' : 'lg:col-span-4'} rounded-2xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 space-y-3`}>
+          <div>
+            <h3 className="text-sm font-bold text-stone-900 dark:text-white">
+              {tr(lang, 'দ্রুত সেবা পোর্টাল', 'Quick Operations')}
+            </h3>
+            <p className="text-[11px] text-stone-500 dark:text-slate-400">
+              {tr(lang, 'সব প্রধান মডিউলে ১ ক্লিকে প্রবেশ', 'One-click access to daily tools')}
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
             <button
               type="button"
               onClick={() => onNavigateModule('qr-scanner')}
-              className="px-3 py-1.5 rounded-lg border border-emerald-700 text-emerald-800 dark:text-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold flex items-center gap-1.5"
+              className="p-2.5 rounded-xl border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
             >
-              <ScanLine className="w-3.5 h-3.5" />
-              <span>{tr(lang, 'QR স্ক্যানার', 'QR Scanner')}</span>
+              <ScanLine className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr(lang, 'স্মার্ট QR', 'QR Scanner')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('ocr-scanner')}
+              className="p-2.5 rounded-xl border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
+            >
+              <ScanText className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr(lang, 'ID ক্যামেরা', 'ID Camera')}</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigateModule('attendance')}
-              className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 font-semibold flex items-center gap-1"
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
             >
-              <span>{tr(lang, 'পূর্ণ হাজিরা পাতা', 'Open Attendance')}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ClipboardCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'দৈনিক হাজিরা', 'Attendance')}</span>
             </button>
-          </div>
-        </div>
-
-        {/* 5 Status Summary Pills */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
-          {[
-            { label: tr(lang, 'উপস্থিত (Present)', 'Present'), val: todayAttendanceStats.present, cls: 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-300' },
-            { label: tr(lang, 'বিলম্ব (Late)', 'Late'), val: todayAttendanceStats.late, cls: 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300' },
-            { label: tr(lang, 'অনুপস্থিত (Absent)', 'Absent'), val: todayAttendanceStats.absent, cls: 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/35 text-rose-800 dark:text-rose-300' },
-            { label: tr(lang, 'ছুটি (Leave)', 'Leave'), val: todayAttendanceStats.leave, cls: 'border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-sky-800 dark:text-sky-300' },
-            { label: tr(lang, 'অচিহ্নিত (Pending)', 'Pending'), val: todayAttendanceStats.unmarked, cls: 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-slate-300' },
-          ].map(card => (
-            <button
-              key={card.label}
-              type="button"
-              onClick={() => onNavigateModule('attendance')}
-              className={`text-left rounded-xl border px-3 py-2.5 transition hover:opacity-90 ${card.cls}`}
-            >
-              <div className="text-[11px] font-medium opacity-85">{card.label}</div>
-              <div className="text-xl font-bold font-mono tabular-nums mt-0.5">
-                {formatNum(card.val, lang)}
-              </div>
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
-          {/* Class-wise Today's Progress */}
-          <div className="lg:col-span-6 space-y-2">
-            <div className="text-xs font-bold text-stone-700 dark:text-slate-200">
-              {tr(lang, 'শ্রেণিভিত্তিক আজকের উপস্থিতি', "Class-wise Today's Breakdown")}
-            </div>
-            {todayAttendanceStats.classBreakdown.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500">
-                {tr(lang, 'কোনো সক্রিয় শ্রেণি পাওয়া যায়নি।', 'No active classes found.')}
-              </div>
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {todayAttendanceStats.classBreakdown.map(cls => {
-                  const att = cls.present + cls.late;
-                  const pct = cls.total > 0 ? Math.round((att / cls.total) * 100) : 0;
-                  return (
-                    <button
-                      key={cls.className}
-                      type="button"
-                      onClick={() => onNavigateModule('attendance')}
-                      className="w-full text-left rounded-lg border border-stone-200 dark:border-slate-800 bg-stone-50/60 dark:bg-slate-900/50 hover:border-[#145343]/50 px-3 py-2 text-xs space-y-1 transition"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-stone-800 dark:text-slate-100">
-                          {cls.className}
-                        </span>
-                        <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-slate-300">
-                          <strong className="text-emerald-700 dark:text-emerald-400">{formatNum(att, lang)}</strong> / {formatNum(cls.total, lang)} ({formatNum(pct, lang)}%)
-                          {cls.absent > 0 ? ` · ${formatNum(cls.absent, lang)}A` : ''}
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-600 rounded-full transition-all duration-300"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Recent Live Scans */}
-          <div className="lg:col-span-6 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-stone-700 dark:text-slate-200">
-                {tr(lang, 'সাম্প্রতিক লাইভ স্ক্যান (QR / OCR)', 'Recent Live Scans (QR / OCR)')}
-              </span>
-              <span className="text-[11px] text-stone-500 font-mono tabular-nums">
-                {formatNum(todayAttendanceStats.recentScans.length, lang)} {tr(lang, 'টি', 'shown')}
-              </span>
-            </div>
-
-            {todayAttendanceStats.recentScans.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400">
-                {tr(
-                  lang,
-                  'আজ এখনো কোনো QR বা ID ক্যামেরা স্ক্যান হয়নি। স্ক্যান করলে সাথে সাথে এখানে দেখা যাবে।',
-                  'No QR or ID Camera scans recorded today yet. Scans appear here live.'
-                )}
-              </div>
-            ) : (
-              <div className="divide-y divide-stone-100 dark:divide-slate-800 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 max-h-56 overflow-y-auto">
-                {todayAttendanceStats.recentScans.map(log => {
-                  const method = log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual';
-                  const pillCls =
-                    log.status === 'Present'
-                      ? 'bg-emerald-600 text-white'
-                      : log.status === 'Late'
-                      ? 'bg-amber-500 text-slate-950'
-                      : log.status === 'Absent'
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-sky-600 text-white';
-                  return (
-                    <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-stone-900 dark:text-white truncate">
-                          {lang === 'bn' ? log.studentNameBn || log.studentNameEn : log.studentNameEn}
-                        </div>
-                        <div className="text-[11px] text-stone-500 dark:text-slate-400 font-mono tabular-nums">
-                          {log.studentId} · {log.className} ({log.sectionName}) · {log.scanTime} · {method}
-                        </div>
-                      </div>
-                      <span className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${pillCls}`}>
-                        {log.status}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Embedded Live Routine Dashboard */}
-      <section className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
-          <div>
-            <h3 className="text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
-              <Radio className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
-              <span>{tr(lang, 'লাইভ রুটিন ড্যাশবোর্ড (রিয়েল-টাইম ক্যাম্পাস মনিটর)', 'Live Routine Dashboard (Campus Monitor)')}</span>
-            </h3>
-            <p className="text-xs text-stone-500 dark:text-slate-400">
-              {tr(
-                lang,
-                'বর্তমান চলমান পিরিয়ড, শ্রেণি-ভিত্তিক ক্লাস রুটিন ও শিক্ষকদের রিয়েল-টাইম অবস্থান',
-                'Real-time active periods, class sections, and teacher status'
-              )}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onLaunchSmartManagement('live')}
-            className="px-3.5 py-2 rounded-lg border border-[#bfd5cc] dark:border-emerald-800 bg-[#eef5f2] dark:bg-emerald-950/50 hover:bg-[#dfece6] text-[#145343] dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap"
-          >
-            <span>{tr(lang, 'পূর্ণ রুটিন ওয়ার্কস্পেস', 'Full Routine Workspace')}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <LiveDashboardView
-          classes={routineState.classes}
-          teachers={routineState.teachers}
-          subjects={routineState.subjects}
-          workingDays={routineState.settings.workingDays}
-          periodTimings={routineState.settings.periodTimings}
-          entries={routineState.entries}
-          settings={{
-            ...routineState.settings,
-            schoolName:
-              lang === 'bn'
-                ? profile?.nameBn || profile?.nameEn || routineState.settings.schoolName
-                : profile?.nameEn || profile?.nameBn || routineState.settings.schoolName,
-          }}
-          onSelectClassSection={() => onLaunchSmartManagement('classes')}
-          onSelectTeacher={() => onLaunchSmartManagement('teachers')}
-        />
-      </section>
-
-      {/* Quick Actions & Institution Info */}
-      <div className={`grid ${isMobileView ? 'grid-cols-1 gap-4' : 'grid-cols-1 lg:grid-cols-3 gap-6'}`}>
-        {/* Class-wise Enrollment Distribution Chart */}
-        <div className={`${isMobileView ? '' : 'lg:col-span-2'} rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-5 space-y-4`}>
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-stone-900 dark:text-white">
-                {tr(lang, 'শ্রেণিভিত্তিক শিক্ষার্থী পরিসংখ্যান', 'Class-wise Student Distribution')}
-              </h3>
-              <p className="text-xs text-stone-500 dark:text-slate-400">
-                {tr(lang, 'প্লে থেকে দশম শ্রেণি পর্যন্ত সক্রিয় শিক্ষার্থী', 'Active enrollment across Play to Class 10')}
-              </p>
-            </div>
             <button
               type="button"
-              onClick={() => onNavigateModule('students')}
-              className="text-xs font-semibold text-[#145343] dark:text-emerald-400 hover:underline flex items-center gap-1"
+              onClick={() => onNavigateModule('results')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{tr(lang, 'নতুন ভর্তি', 'New Admission')}</span>
+              <FileSpreadsheet className="w-4 h-4 text-[#145343] dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'ফলাফল শিট', 'Results')}</span>
             </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {classDistribution.map(item => (
-              <div key={item.name} className="flex items-center gap-3 text-xs">
-                <div className="w-20 shrink-0 font-medium text-stone-700 dark:text-slate-300 truncate">
-                  {item.name}
-                </div>
-                <div className="flex-1 h-5 rounded-md bg-stone-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-[#145343] dark:bg-emerald-600 rounded-md transition-all duration-300"
-                    style={{ width: `${Math.max(item.count > 0 ? 4 : 0, (item.count / maxClassCount) * 100)}%` }}
-                  />
-                </div>
-                <div className="w-10 text-right font-mono tabular-nums font-semibold text-stone-800 dark:text-slate-200">
-                  {formatNum(item.count, lang)}
-                </div>
-              </div>
-            ))}
+            <button
+              type="button"
+              onClick={() => onNavigateModule('admit-card')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <FileBadge className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="truncate">{tr(lang, 'প্রবেশপত্র', 'Admit Card')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('seat-plan')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <Grid className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'আসন বিন্যাস', 'Seat Plan')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('fees')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <CreditCard className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'ফি রশিদ', 'Fee Receipt')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('certificates')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <FileCheck2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'প্রশংসাপত্র', 'Certificates')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('id-card')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <Award className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'ডিজিটাল আইডি', 'Digital ID')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('document-center')}
+              className="p-2.5 rounded-xl border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
+            >
+              <BookOpen className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'ডক ইমপোর্ট', 'Doc Import')}</span>
+            </button>
           </div>
         </div>
 
-        {/* Quick Operations & Notice Feed */}
-        <div className="space-y-4">
-          <div className="rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-5 space-y-3">
-            <h3 className="text-sm font-bold text-stone-900 dark:text-white">
-              {tr(lang, 'দ্রুত সেবা (Quick Portal)', 'Quick Operations')}
-            </h3>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => onNavigateModule('qr-scanner')}
-                className="p-2.5 rounded-lg border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
-              >
-                <ScanLine className="w-4 h-4 shrink-0" />
-                <span className="truncate">{tr(lang, 'স্মার্ট QR স্ক্যানার', 'Smart QR Scanner')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('ocr-scanner')}
-                className="p-2.5 rounded-lg border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
-              >
-                <ScanText className="w-4 h-4 shrink-0" />
-                <span className="truncate">{tr(lang, 'স্মার্ট ID ক্যামেরা', 'Smart ID Camera')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('attendance')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <ClipboardCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'দৈনিক হাজিরা', 'Attendance')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('results')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-[#145343] dark:text-emerald-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'ফলাফল ও ট্যাবুলেশন', 'Result Sheet')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('admit-card')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <FileBadge className="w-4 h-4 text-amber-600 shrink-0" />
-                <span className="truncate">{tr(lang, 'প্রবেশপত্র', 'Admit Card')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('seat-plan')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <Grid className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'আসন বিন্যাস', 'Seat Plan')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('fees')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <CreditCard className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'বেতন ও ফি রশিদ', 'Fee Receipt')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('certificates')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <FileCheck2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'প্রশংসাপত্র / TC', 'Certificates')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('id-card')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <Award className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'ডিজিটাল আইডি', 'Digital ID')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('document-center')}
-                className="p-2.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:bg-[#eef5f2] dark:hover:bg-emerald-950/40 text-left font-medium text-stone-700 dark:text-slate-200 flex items-center gap-2"
-              >
-                <BookOpen className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" />
-                <span className="truncate">{tr(lang, 'ডকুমেন্ট ইমপোর্ট', 'Doc Import')}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-5 space-y-3">
+        {/* Block 3: Recent Notices & Academic Readiness */}
+        <div className={`${isMobileView ? '' : 'lg:col-span-4'} rounded-2xl border border-stone-200/90 dark:border-emerald-500/20 bg-white/88 dark:bg-[#0c1420]/86 backdrop-blur-md p-4 sm:p-5 flex flex-col justify-between gap-3`}>
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-stone-900 dark:text-white flex items-center gap-1.5">
                 <Bell className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
@@ -831,8 +1628,9 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                 {tr(lang, 'সব দেখুন', 'View All')}
               </button>
             </div>
+
             {notices.length === 0 ? (
-              <p className="text-xs text-stone-500 dark:text-slate-400 py-2">
+              <p className="text-xs text-stone-500 dark:text-slate-400 py-3">
                 {tr(lang, 'কোনো নোটিশ প্রকাশ করা হয়নি।', 'No notices published yet.')}
               </p>
             ) : (
@@ -842,9 +1640,9 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                     <div className="font-semibold text-stone-800 dark:text-slate-100 truncate">
                       {lang === 'bn' ? n.titleBn || n.title : n.title}
                     </div>
-                    <div className="text-stone-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
+                    <div className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
                       <span>{n.category}</span>
-                      <span>·</span>
+                      <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{n.publishDate}</span>
                     </div>
                   </li>
@@ -852,54 +1650,17 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
               </ul>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* Institutional Metadata Footer Card */}
-      <div className="rounded-xl border border-stone-200/85 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 flex flex-wrap items-center justify-between gap-4 text-xs text-stone-600 dark:text-slate-300">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-semibold text-stone-900 dark:text-white">
-            {lang === 'bn' ? profile?.nameBn : profile?.nameEn}
-          </span>
-          <span>·</span>
-          <span>{tr(lang, `স্থাপিত: ${profile?.establishedYear || '2018'}`, `Est: ${profile?.establishedYear || '2018'}`)}</span>
-          {profile?.eiin && (
-            <>
-              <span>·</span>
-              <span>EIIN: <span className="font-mono tabular-nums">{profile.eiin}</span></span>
-            </>
-          )}
-          {profile?.schoolCode && (
-            <>
-              <span>·</span>
-              <span>{tr(lang, 'কোড:', 'Code:')} <span className="font-mono tabular-nums">{profile.schoolCode}</span></span>
-            </>
-          )}
-          {profile?.educationBoard && (
-            <>
-              <span>·</span>
-              <span>{tr(lang, `শিক্ষাবোর্ড: ${profile.educationBoard}`, `Board: ${profile.educationBoard}`)}</span>
-            </>
-          )}
-          {profile?.mediumVersion && (
-            <>
-              <span>·</span>
-              <span>{profile.mediumVersion}</span>
-            </>
-          )}
-          {profile?.shiftMode && (
-            <>
-              <span>·</span>
-              <span>{profile.shiftMode}</span>
-            </>
-          )}
-          <span>·</span>
-          <span>{tr(lang, `পরীক্ষা: ${formatNum(exams.length, lang)}টি`, `Exams: ${exams.length}`)}</span>
-        </div>
-        <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-medium">
-          <ShieldCheck className="w-4 h-4" />
-          <span>{tr(lang, '১০০% অফলাইন ও লোকাল ডেটাবেস সক্রিয়', '100% Offline Local Database Ready')}</span>
-          <CheckCircle2 className="w-3.5 h-3.5" />
+          <div className="pt-3 border-t border-stone-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="text-stone-600 dark:text-slate-300 font-medium">
+              {tr(lang, `চলমান পরীক্ষা: ${formatNum(exams.length, lang)}টি`, `Exams: ${exams.length}`)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'লোকাল ডেটাবেস সক্রিয়', 'Offline DB Ready')}</span>
+              <CheckCircle2 className="w-3 h-3" />
+            </span>
+          </div>
         </div>
       </div>
     </div>

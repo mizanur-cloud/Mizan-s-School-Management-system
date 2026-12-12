@@ -236,6 +236,39 @@
   will-change: transform, opacity;
 }
 
+@keyframes studentCardSlideDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studentDetailsReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-student-slide-down {
+  animation: studentCardSlideDown 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: top center;
+  will-change: transform, opacity;
+}
+
+.animate-student-details-reveal {
+  animation: studentDetailsReveal 280ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+  will-change: transform, opacity;
+}
+
 /* Theme Mood 2: Icon Logo Mood — Translucent frosted glass so crisp full-color crest shines cleanly on desktop & mobile */
 html[data-theme-mood='icon'] :is(main, aside) :is(.bg-white\/75, .bg-white\/84, .bg-white\/85, .bg-white\/86, .bg-white\/88, .bg-white\/90, .bg-white\/92) {
   background-color: rgba(255, 255, 255, 0.52);
@@ -272,7 +305,9 @@ html[data-theme-mood='classic'] :is(header, footer, nav[aria-label='Mobile Navig
   .animate-spotlight-progress,
   .animate-attendance-entry,
   .animate-attendance-record-entry-a,
-  .animate-attendance-record-entry-b {
+  .animate-attendance-record-entry-b,
+  .animate-student-slide-down,
+  .animate-student-details-reveal {
     animation: none !important;
   }
 }

@@ -15,11 +15,13 @@ import {
   Search,
   UserCheck,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { erpDb } from '../../db/erpDatabase';
 import { formatNum, tr } from '../i18n';
 import { recordErpAudit } from '../security';
+import { toAsciiDigits } from '../services/documentImportService';
 import { exportRowsToExcel, exportRowsToPdf } from '../services/erpExportService';
 import { syncServerAttendanceToLocal } from '../services/qrAttendanceClient';
 import { getBangladeshDateTime } from '../../utils/qrTokenGenerator';
@@ -687,31 +689,56 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
   // Student History selection & date-by-date aggregation
   const historyStudentPool = useMemo(() => {
-    const q = historySearch.trim().toLowerCase();
+    const q = toAsciiDigits(historySearch).trim().toLowerCase();
     return mergedStudents
       .filter(s => s.status === 'Active')
       .filter(s => {
         if (!q) return true;
-        return `${s.nameEn} ${s.nameBn} ${s.studentId} ${s.rollNumber} ${s.className} ${s.sectionName}`
-          .toLowerCase()
-          .includes(q);
+        const searchable = toAsciiDigits(
+          `${s.nameEn} ${s.nameBn} ${s.studentId} ${s.admissionNo || ''} ${s.rollNumber} ${s.className} ${s.sectionName}`
+        ).toLowerCase();
+        return searchable.includes(q);
       })
       .sort((a, b) => {
+        if (q) {
+          const aExact =
+            toAsciiDigits(a.studentId || '').trim().toLowerCase() === q ||
+            toAsciiDigits(a.rollNumber || '').trim().toLowerCase() === q;
+          const bExact =
+            toAsciiDigits(b.studentId || '').trim().toLowerCase() === q ||
+            toAsciiDigits(b.rollNumber || '').trim().toLowerCase() === q;
+          if (aExact !== bExact) return aExact ? -1 : 1;
+        }
         const clsCmp = a.className.localeCompare(b.className);
         if (clsCmp !== 0) return clsCmp;
         return Number(a.rollNumber || 9999) - Number(b.rollNumber || 9999);
       });
   }, [mergedStudents, historySearch]);
 
-  const selectedHistoryStudent = useMemo(() => {
-    if (historyStudentId) {
-      const found = mergedStudents.find(s => s.id === historyStudentId);
-      if (found) return found;
+  useEffect(() => {
+    if (historySearch.trim() && historyStudentPool.length > 0) {
+      const stillInPool = historyStudentPool.some(s => s.id === historyStudentId);
+      if (!stillInPool) {
+        setHistoryStudentId(historyStudentPool[0].id);
+      }
     }
-    return classStudents[0] || historyStudentPool[0] || null;
-  }, [historyStudentId, mergedStudents, classStudents, historyStudentPool]);
+  }, [historySearch, historyStudentPool, historyStudentId]);
+
+  const selectedHistoryStudent = useMemo(() => {
+    if (historyStudentPool.length === 0) return null;
+    if (historyStudentId) {
+      const foundInPool = historyStudentPool.find(s => s.id === historyStudentId);
+      if (foundInPool) return foundInPool;
+    }
+    if (historySearch.trim()) {
+      return historyStudentPool[0];
+    }
+    const firstClassStu = classStudents.find(cs => historyStudentPool.some(p => p.id === cs.id));
+    return firstClassStu || historyStudentPool[0] || null;
+  }, [historyStudentId, historyStudentPool, historySearch, classStudents]);
 
   const openStudentHistory = (stu: StudentRecord) => {
+    setHistorySearch('');
     setHistoryStudentId(stu.id);
     setActiveTab('history');
   };
@@ -1669,25 +1696,46 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   value={historySearch}
                   onChange={e => setHistorySearch(e.target.value)}
                   placeholder={tr(lang, 'নাম / Student ID / রোল...', 'Type name, ID or roll...')}
-                  className="w-full pl-8 pr-3 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900"
+                  className="w-full pl-8 pr-8 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900"
                 />
+                {historySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setHistorySearch('')}
+                    className="absolute right-2 top-2 p-0.5 rounded text-stone-400 hover:text-stone-700 dark:hover:text-slate-200"
+                    aria-label={tr(lang, 'সার্চ মুছুন', 'Clear search')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
             <div className="md:col-span-4">
               <label className="block font-semibold text-stone-500 mb-1">
-                {tr(lang, 'শিক্ষার্থী নির্বাচন করুন', 'Select Student')}
+                {tr(
+                  lang,
+                  `শিক্ষার্থী নির্বাচন করুন (${formatNum(historyStudentPool.length, lang)})`,
+                  `Select Student (${historyStudentPool.length})`
+                )}
               </label>
               <select
                 value={selectedHistoryStudent?.id || ''}
                 onChange={e => setHistoryStudentId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
+                disabled={historyStudentPool.length === 0}
+                className="w-full px-3 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold disabled:opacity-60"
               >
-                {historyStudentPool.map(s => (
-                  <option key={s.id} value={s.id}>
-                    #{s.rollNumber || '-'} · {s.nameEn} ({s.className}-{s.sectionName} · ID: {s.studentId})
+                {historyStudentPool.length === 0 ? (
+                  <option value="">
+                    {tr(lang, 'কোনো শিক্ষার্থী মেলেনি', 'No matching student found')}
                   </option>
-                ))}
+                ) : (
+                  historyStudentPool.map(s => (
+                    <option key={s.id} value={s.id}>
+                      #{s.rollNumber || '-'} · {s.nameEn} ({s.className}-{s.sectionName} · ID: {s.studentId})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -1721,12 +1769,14 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
           </div>
 
           {!selectedHistoryStudent ? (
-            <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141a20] p-10 text-center text-xs text-stone-500">
-              {tr(lang, 'কোনো সক্রিয় শিক্ষার্থী পাওয়া যায়নি।', 'No active students found.')}
+            <div className="animate-student-slide-down rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141a20] p-10 text-center text-xs text-stone-500">
+              {historySearch.trim()
+                ? tr(lang, `"${historySearch}" এর সাথে মিলে এমন কোনো শিক্ষার্থী পাওয়া যায়নি।`, `No active student matched "${historySearch}".`)
+                : tr(lang, 'কোনো সক্রিয় শিক্ষার্থী পাওয়া যায়নি।', 'No active students found.')}
             </div>
           ) : (
-            <>
-              <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141a20] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div key={selectedHistoryStudent.id} className="space-y-4">
+              <div className="animate-student-slide-down rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141a20] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-all duration-200 shadow-2xs">
                 <div className="flex items-center gap-3.5">
                   {selectedHistoryStudent.photoDataUrl ? (
                     <img
@@ -1779,7 +1829,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="animate-student-details-reveal grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                 {historyScope === 'month' && (
                   <div className="lg:col-span-5 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#141a20] p-4 space-y-3 text-xs">
                     <div className="flex items-center justify-between">
@@ -1974,7 +2024,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                   </div>
                 </div>
               </div>
-            </>
+            </div>
           )}
         </div>
       )}

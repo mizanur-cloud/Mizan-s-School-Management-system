@@ -965,6 +965,7 @@ export default function App() {
               <DocumentCenterModule
                 lang={lang}
                 academicYear={academicYear}
+                classes={routineState.classes}
                 currentUsername={currentUser.username}
                 currentRole={currentUser.role}
                 onChanged={reloadErpData}

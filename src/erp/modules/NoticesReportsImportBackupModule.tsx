@@ -50,6 +50,7 @@ import {
   StudentRecord,
   TeacherAttendanceRecord,
 } from '../types';
+import { SchoolClass } from '../../types';
 
 /* ------------------------------------------------------------------ */
 /* 1. NOTICE BOARD MODULE                                             */
@@ -509,6 +510,7 @@ export const ReportCenterModule: React.FC<ReportCenterModuleProps> = ({
 interface DocumentCenterModuleProps {
   lang: ErpLanguage;
   academicYear: string;
+  classes?: SchoolClass[];
   currentUsername: string;
   currentRole: ErpUserRole;
   onChanged: () => void;
@@ -518,6 +520,7 @@ interface DocumentCenterModuleProps {
 export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
   lang,
   academicYear,
+  classes = [],
   currentUsername,
   currentRole,
   onChanged,
@@ -526,8 +529,27 @@ export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
   const [extracted, setExtracted] = useState<ExtractedDocumentResult | null>(null);
   const [targetEntity, setTargetEntity] = useState<'students' | 'staff' | 'notices'>('students');
   const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [fallbackClass, setFallbackClass] = useState<string>(() => {
+    const classSix = classes.find(c => /class\s*6/i.test(c.name));
+    return classSix?.name || classes[0]?.name || 'Class 6';
+  });
+  const [fallbackSection, setFallbackSection] = useState<string>('A');
+  const [classRuleMode, setClassRuleMode] = useState<'fallback' | 'override_all'>('fallback');
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
+
+  const classOptions = useMemo(() => {
+    const names = classes.map(c => c.name);
+    if (names.length > 0) return Array.from(new Set(names));
+    return ['Play', 'Nursery', 'KG', 'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'];
+  }, [classes]);
+
+  const missingClassRowsCount = useMemo(() => {
+    if (!extracted || targetEntity !== 'students') return 0;
+    const classCol = mapping.className;
+    if (!classCol) return extracted.rows.length;
+    return extracted.rows.filter(r => !(r[classCol] || '').trim()).length;
+  }, [extracted, targetEntity, mapping.className]);
 
   const targetFields = useMemo(() => {
     if (targetEntity === 'students') {
@@ -608,8 +630,14 @@ export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
             gender: 'Male',
             presentAddress: '',
             permanentAddress: '',
-            className: (mapping.className && r[mapping.className]) || 'Class 6',
-            sectionName: (mapping.sectionName && r[mapping.sectionName]) || 'A',
+            className:
+              classRuleMode === 'override_all'
+                ? fallbackClass
+                : (mapping.className && r[mapping.className]?.trim()) || fallbackClass,
+            sectionName:
+              classRuleMode === 'override_all'
+                ? fallbackSection
+                : (mapping.sectionName && r[mapping.sectionName]?.trim()) || fallbackSection,
             rollNumber: toAsciiDigits((mapping.rollNumber && r[mapping.rollNumber]) || String(idx + 1)),
             academicYear,
             admissionDate: now.slice(0, 10),
@@ -753,6 +781,73 @@ export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
                   </label>
                 ))}
               </div>
+
+              {targetEntity === 'students' && (
+                <div className="pt-3 border-t border-stone-200 dark:border-slate-800 space-y-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <label className="block">
+                      <span className="text-stone-500 font-semibold">
+                        {tr(lang, 'গন্তব্য / ফলব্যাক শ্রেণি', 'Target / Fallback Class')}
+                      </span>
+                      <select
+                        value={fallbackClass}
+                        onChange={e => setFallbackClass(e.target.value)}
+                        className="w-full mt-1 px-2.5 py-1.5 rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium"
+                      >
+                        {classOptions.map(c => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block">
+                      <span className="text-stone-500 font-semibold">
+                        {tr(lang, 'গন্তব্য / ফলব্যাক সেকশন', 'Target / Fallback Section')}
+                      </span>
+                      <select
+                        value={fallbackSection}
+                        onChange={e => setFallbackSection(e.target.value)}
+                        className="w-full mt-1 px-2.5 py-1.5 rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium"
+                      >
+                        {['A', 'B', 'C', 'D'].map(sec => (
+                          <option key={sec} value={sec}>{sec}</option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block">
+                      <span className="text-stone-500 font-semibold">
+                        {tr(lang, 'শ্রেণি প্রয়োগের নিয়ম', 'Class Rule')}
+                      </span>
+                      <select
+                        value={classRuleMode}
+                        onChange={e => setClassRuleMode(e.target.value as 'fallback' | 'override_all')}
+                        className="w-full mt-1 px-2.5 py-1.5 rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium"
+                      >
+                        <option value="fallback">
+                          {tr(lang, 'খালি থাকলে গন্তব্য শ্রেণি দিন', 'Use Target Class when blank')}
+                        </option>
+                        <option value="override_all">
+                          {tr(lang, 'সব শিক্ষার্থীকে গন্তব্য শ্রেণিতে দিন', 'Force Target Class for all rows')}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {missingClassRowsCount > 0 && classRuleMode === 'fallback' && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        {tr(
+                          lang,
+                          `${formatNum(missingClassRowsCount, lang)}টি সারিতে "Class" পাওয়া যায়নি বা খালি আছে — সেগুলো "${fallbackClass}" (${fallbackSection}) শ্রেণিতে যোগ হবে। ইমপোর্টের আগে সঠিক গন্তব্য শ্রেণি নিশ্চিত করুন।`,
+                          `${missingClassRowsCount} row(s) have missing/blank Class values and will be imported into "${fallbackClass}" (${fallbackSection}). Verify Target Class before importing.`
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

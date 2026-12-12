@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   ArrowUpRight,
   Camera,
   CheckCircle2,
@@ -18,9 +19,11 @@ import {
   List,
   Plus,
   QrCode,
+  Redo2,
   ScanLine,
   Search,
   Trash2,
+  Undo2,
   Upload,
   X,
   ZoomIn,
@@ -42,7 +45,7 @@ import {
 } from '../../utils/studentPhotoUtils';
 import { StudentQrModal } from '../components/StudentQrModal';
 import { generateSecureQrToken } from '../../utils/qrTokenGenerator';
-import { syncStudentsToServer } from '../services/qrAttendanceClient';
+import { deleteStudentsOnServer, syncStudentsToServer } from '../services/qrAttendanceClient';
 import { ErpLanguage, ErpUserRole, SchoolProfile, StudentRecord, StudentStatus } from '../types';
 import { SchoolClass } from '../../types';
 
@@ -79,8 +82,73 @@ interface ImportPreviewState {
   defaultClass: string;
   defaultSection: string;
   defaultYear: string;
+  classOverrideMode: 'fallback' | 'override_all';
   duplicateMode: 'upsert' | 'skip_existing' | 'insert_all';
   attachedPhotos: Record<string, { fileName: string; dataUrl: string }>;
+}
+
+interface StudentHistorySnapshot {
+  id: string;
+  timestamp: string;
+  labelBn: string;
+  labelEn: string;
+  beforeRecords: StudentRecord[];
+  createdIds: string[];
+  afterRecords: StudentRecord[];
+  deletedIds: string[];
+}
+
+const STUDENT_HISTORY_STORAGE_KEY = 'idsc_student_undo_redo_v1';
+
+function loadPersistedStudentHistory(): {
+  undoStack: StudentHistorySnapshot[];
+  redoStack: StudentHistorySnapshot[];
+} {
+  if (typeof window === 'undefined') return { undoStack: [], redoStack: [] };
+  try {
+    const raw = window.localStorage.getItem(STUDENT_HISTORY_STORAGE_KEY);
+    if (!raw) return { undoStack: [], redoStack: [] };
+    const parsed = JSON.parse(raw) as {
+      undoStack?: StudentHistorySnapshot[];
+      redoStack?: StudentHistorySnapshot[];
+    };
+    return {
+      undoStack: Array.isArray(parsed.undoStack) ? parsed.undoStack.slice(-12) : [],
+      redoStack: Array.isArray(parsed.redoStack) ? parsed.redoStack.slice(-12) : [],
+    };
+  } catch {
+    return { undoStack: [], redoStack: [] };
+  }
+}
+
+function persistStudentHistory(
+  undoStack: StudentHistorySnapshot[],
+  redoStack: StudentHistorySnapshot[]
+) {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload = JSON.stringify({
+      undoStack: undoStack.slice(-8),
+      redoStack: redoStack.slice(-8),
+    });
+    window.localStorage.setItem(STUDENT_HISTORY_STORAGE_KEY, payload);
+  } catch {
+    // Quota fallback: strip heavy photoDataUrl blobs on oldest snapshots if needed
+    try {
+      const stripPhotos = (items: StudentHistorySnapshot[]) =>
+        items.slice(-4).map(item => ({
+          ...item,
+          beforeRecords: item.beforeRecords.map(r => ({ ...r, photoDataUrl: undefined, guardianPhotoDataUrl: undefined })),
+          afterRecords: item.afterRecords.map(r => ({ ...r, photoDataUrl: undefined, guardianPhotoDataUrl: undefined })),
+        }));
+      window.localStorage.setItem(
+        STUDENT_HISTORY_STORAGE_KEY,
+        JSON.stringify({ undoStack: stripPhotos(undoStack), redoStack: stripPhotos(redoStack) })
+      );
+    } catch {
+      // Ignore if storage is disabled/full; in-memory stack still works
+    }
+  }
 }
 
 const IMPORT_FIELD_DEFS: Array<{ key: string; labelBn: string; labelEn: string; hints: string[] }> = [
@@ -239,6 +307,22 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
     student?: StudentRecord | null;
     mode: 'single' | 'batch';
   }>({ open: false, student: null, mode: 'single' });
+
+  // Undo / Redo Stack
+  const [undoStack, setUndoStack] = useState<StudentHistorySnapshot[]>(() => loadPersistedStudentHistory().undoStack);
+  const [redoStack, setRedoStack] = useState<StudentHistorySnapshot[]>(() => loadPersistedStudentHistory().redoStack);
+  const [historyBusy, setHistoryBusy] = useState(false);
+
+  // Bulk Move / Fix Class & Bulk Delete Modals
+  const [isMoveClassOpen, setIsMoveClassOpen] = useState(false);
+  const [moveBulkClass, setMoveBulkClass] = useState(classes[1]?.name || classes[0]?.name || 'Class 6');
+  const [moveBulkSection, setMoveBulkSection] = useState(classes[1]?.sections[0]?.name || 'A');
+  const [moveBulkYearMode, setMoveBulkYearMode] = useState<'keep' | 'set'>('keep');
+  const [moveBulkYear, setMoveBulkYear] = useState(academicYear);
+  const [movePerStudentMap, setMovePerStudentMap] = useState<
+    Record<string, { className: string; sectionName: string }>
+  >({});
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
 
   // Bulk Promote Modal
   const [isPromoteOpen, setIsPromoteOpen] = useState(false);
@@ -577,8 +661,32 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
       qrTokenRevokedAt: existing?.qrTokenRevokedAt,
     };
 
+    const pushUndoEntry = (entry: Omit<StudentHistorySnapshot, 'id' | 'timestamp'>) => {
+      const snap: StudentHistorySnapshot = {
+        ...entry,
+        id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+      };
+      setUndoStack(prev => {
+        const next = [...prev.slice(-14), snap];
+        persistStudentHistory(next, []);
+        return next;
+      });
+      setRedoStack([]);
+    };
+
     await erpDb.students.put(record);
     void syncStudentsToServer([record]);
+    pushUndoEntry({
+      labelBn: existing
+        ? `তথ্য হালনাগাদ (${record.nameBn || record.nameEn})`
+        : `নতুন ভর্তি (${record.nameBn || record.nameEn})`,
+      labelEn: existing ? `Edit (${record.nameEn})` : `Add (${record.nameEn})`,
+      beforeRecords: existing ? [existing] : [],
+      createdIds: existing ? [] : [record.id],
+      afterRecords: [record],
+      deletedIds: [],
+    });
     await recordErpAudit({
       actorUsername: currentUser.username,
       actorRole: currentUser.role,
@@ -594,26 +702,299 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
     onNotice(tr(lang, 'শিক্ষার্থীর তথ্য ও এনক্রিপ্টেড QR কোড সংরক্ষিত হয়েছে।', 'Student record & QR token saved.'));
   };
 
+  const pushUndoSnapshot = useCallback((entry: Omit<StudentHistorySnapshot, 'id' | 'timestamp'>) => {
+    const snap: StudentHistorySnapshot = {
+      ...entry,
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    };
+    setUndoStack(prev => {
+      const next = [...prev.slice(-14), snap];
+      persistStudentHistory(next, []);
+      return next;
+    });
+    setRedoStack([]);
+  }, []);
+
+  const handleUndo = useCallback(async () => {
+    if (historyBusy || undoStack.length === 0) return;
+    const snap = undoStack[undoStack.length - 1];
+    setHistoryBusy(true);
+    try {
+      if (snap.createdIds.length > 0) {
+        await erpDb.students.bulkDelete(snap.createdIds);
+        void deleteStudentsOnServer(snap.createdIds);
+      }
+      if (snap.beforeRecords.length > 0) {
+        await erpDb.students.bulkPut(snap.beforeRecords);
+        void syncStudentsToServer(snap.beforeRecords);
+      }
+      const nextUndo = undoStack.slice(0, -1);
+      const nextRedo = [...redoStack.slice(-14), snap];
+      setUndoStack(nextUndo);
+      setRedoStack(nextRedo);
+      persistStudentHistory(nextUndo, nextRedo);
+      setSelectedIds(new Set());
+      await recordErpAudit({
+        actorUsername: currentUser.username,
+        actorRole: currentUser.role,
+        action: 'update',
+        module: 'Students',
+        summary: `Undo action: ${snap.labelEn}`,
+      });
+      onChanged();
+      onNotice(
+        tr(
+          lang,
+          `পূর্বাবস্থায় ফেরানো হয়েছে: ${snap.labelBn}`,
+          `Undone: ${snap.labelEn}`
+        )
+      );
+    } finally {
+      setHistoryBusy(false);
+    }
+  }, [historyBusy, undoStack, redoStack, currentUser.username, currentUser.role, lang, onChanged, onNotice]);
+
+  const handleRedo = useCallback(async () => {
+    if (historyBusy || redoStack.length === 0) return;
+    const snap = redoStack[redoStack.length - 1];
+    setHistoryBusy(true);
+    try {
+      if (snap.deletedIds.length > 0) {
+        await erpDb.students.bulkDelete(snap.deletedIds);
+        void deleteStudentsOnServer(snap.deletedIds);
+      }
+      if (snap.afterRecords.length > 0) {
+        await erpDb.students.bulkPut(snap.afterRecords);
+        void syncStudentsToServer(snap.afterRecords);
+      }
+      const nextRedo = redoStack.slice(0, -1);
+      const nextUndo = [...undoStack.slice(-14), snap];
+      setUndoStack(nextUndo);
+      setRedoStack(nextRedo);
+      persistStudentHistory(nextUndo, nextRedo);
+      setSelectedIds(new Set());
+      await recordErpAudit({
+        actorUsername: currentUser.username,
+        actorRole: currentUser.role,
+        action: 'update',
+        module: 'Students',
+        summary: `Redo action: ${snap.labelEn}`,
+      });
+      onChanged();
+      onNotice(
+        tr(
+          lang,
+          `পুনরায় প্রয়োগ করা হয়েছে: ${snap.labelBn}`,
+          `Redone: ${snap.labelEn}`
+        )
+      );
+    } finally {
+      setHistoryBusy(false);
+    }
+  }, [historyBusy, redoStack, undoStack, currentUser.username, currentUser.role, lang, onChanged, onNotice]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          void handleUndo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (redoStack.length > 0) {
+          e.preventDefault();
+          void handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, undoStack.length, redoStack.length]);
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    await erpDb.students.delete(deleteTarget.id);
+    const victim = deleteTarget;
+    await erpDb.students.delete(victim.id);
+    void deleteStudentsOnServer([victim.id]);
+    pushUndoSnapshot({
+      labelBn: `শিক্ষার্থী মুছে ফেলা (${victim.nameBn || victim.nameEn})`,
+      labelEn: `Delete student (${victim.nameEn})`,
+      beforeRecords: [victim],
+      createdIds: [],
+      afterRecords: [],
+      deletedIds: [victim.id],
+    });
     await recordErpAudit({
       actorUsername: currentUser.username,
       actorRole: currentUser.role,
       action: 'delete',
       module: 'Students',
-      targetId: deleteTarget.id,
-      summary: `Deleted student ${deleteTarget.nameEn} (${deleteTarget.admissionNo})`,
+      targetId: victim.id,
+      summary: `Deleted student ${victim.nameEn} (${victim.admissionNo})`,
     });
     setDeleteTarget(null);
     onChanged();
-    onNotice(tr(lang, 'শিক্ষার্থীর তথ্য মুছে ফেলা হয়েছে।', 'Student record deleted.'));
+    onNotice(tr(lang, 'শিক্ষার্থীর তথ্য মুছে ফেলা হয়েছে (ভুল হলে Undo করুন)।', 'Student record deleted (click Undo to restore).'));
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    const targets = students.filter(s => selectedIds.has(s.id));
+    if (targets.length === 0) return;
+    const ids = targets.map(t => t.id);
+    await erpDb.students.bulkDelete(ids);
+    void deleteStudentsOnServer(ids);
+    pushUndoSnapshot({
+      labelBn: `একসাথে ${formatNum(targets.length, lang)} জন মুছে ফেলা`,
+      labelEn: `Bulk delete (${targets.length} students)`,
+      beforeRecords: targets,
+      createdIds: [],
+      afterRecords: [],
+      deletedIds: ids,
+    });
+    await recordErpAudit({
+      actorUsername: currentUser.username,
+      actorRole: currentUser.role,
+      action: 'delete',
+      module: 'Students',
+      summary: `Bulk deleted ${targets.length} students`,
+    });
+    setSelectedIds(new Set());
+    setIsBulkDeleteOpen(false);
+    onChanged();
+    onNotice(
+      tr(
+        lang,
+        `${formatNum(targets.length, lang)} জন শিক্ষার্থী মুছে ফেলা হয়েছে (ভুল হলে Undo করুন)।`,
+        `Deleted ${targets.length} students (click Undo to restore).`
+      )
+    );
+  };
+
+  const openMoveClassModal = () => {
+    const targets = students.filter(s => selectedIds.has(s.id));
+    if (targets.length === 0) return;
+    const currentSet = new Set(targets.map(t => t.className));
+    const suggestedClassObj =
+      classes.find(c => !currentSet.has(c.name)) || classes[1] || classes[0];
+    const suggestedClass = suggestedClassObj?.name || 'Class 6';
+    const suggestedSection = suggestedClassObj?.sections[0]?.name || 'A';
+    setMoveBulkClass(suggestedClass);
+    setMoveBulkSection(suggestedSection);
+    setMoveBulkYearMode('keep');
+    setMoveBulkYear(academicYear);
+    const initialMap: Record<string, { className: string; sectionName: string }> = {};
+    targets.forEach(t => {
+      initialMap[t.id] = { className: t.className, sectionName: t.sectionName };
+    });
+    setMovePerStudentMap(initialMap);
+    setIsMoveClassOpen(true);
+  };
+
+  const handleApplyClassToAllSelected = () => {
+    setMovePerStudentMap(prev => {
+      const next: Record<string, { className: string; sectionName: string }> = {};
+      Object.keys(prev).forEach(id => {
+        next[id] = { className: moveBulkClass, sectionName: moveBulkSection };
+      });
+      return next;
+    });
+  };
+
+  const handleCommitMoveClass = async () => {
+    const targets = students.filter(s => selectedIds.has(s.id));
+    if (targets.length === 0) return;
+    const now = new Date().toISOString();
+    const beforeRecords: StudentRecord[] = [];
+    const afterRecords: StudentRecord[] = [];
+
+    for (const s of targets) {
+      const nextAssignment = movePerStudentMap[s.id] || {
+        className: moveBulkClass,
+        sectionName: moveBulkSection,
+      };
+      const nextYear = moveBulkYearMode === 'set' && moveBulkYear.trim() ? moveBulkYear.trim() : s.academicYear;
+      if (
+        nextAssignment.className === s.className &&
+        nextAssignment.sectionName === s.sectionName &&
+        nextYear === s.academicYear
+      ) {
+        continue;
+      }
+      beforeRecords.push(s);
+      afterRecords.push({
+        ...s,
+        className: nextAssignment.className,
+        sectionName: nextAssignment.sectionName,
+        academicYear: nextYear,
+        academicHistory: [
+          ...(s.academicHistory || []),
+          {
+            academicYear: nextYear,
+            className: nextAssignment.className,
+            sectionName: nextAssignment.sectionName,
+            rollNumber: s.rollNumber,
+            promotedAt: now,
+            remarks: `Class corrected from ${s.className} (${s.sectionName})`,
+          },
+        ],
+        updatedAt: now,
+        updatedBy: currentUser.username,
+      });
+    }
+
+    if (afterRecords.length === 0) {
+      setIsMoveClassOpen(false);
+      onNotice(tr(lang, 'কোনো শ্রেণি পরিবর্তন নির্বাচন করা হয়নি।', 'No class/section changes detected.'));
+      return;
+    }
+
+    await erpDb.students.bulkPut(afterRecords);
+    void syncStudentsToServer(afterRecords);
+    const destSummary =
+      new Set(afterRecords.map(r => r.className)).size === 1
+        ? afterRecords[0].className
+        : tr(lang, 'বিভিন্ন শ্রেণি', 'Multiple Classes');
+    pushUndoSnapshot({
+      labelBn: `শ্রেণি পরিবর্তন (${formatNum(afterRecords.length, lang)} জন → ${destSummary})`,
+      labelEn: `Move ${afterRecords.length} student(s) → ${destSummary}`,
+      beforeRecords,
+      createdIds: [],
+      afterRecords,
+      deletedIds: [],
+    });
+    await recordErpAudit({
+      actorUsername: currentUser.username,
+      actorRole: currentUser.role,
+      action: 'update',
+      module: 'Students',
+      summary: `Corrected class/section for ${afterRecords.length} student(s) → ${destSummary}`,
+    });
+    setSelectedIds(new Set());
+    setIsMoveClassOpen(false);
+    onChanged();
+    onNotice(
+      tr(
+        lang,
+        `${formatNum(afterRecords.length, lang)} জন শিক্ষার্থীকে সঠিক শ্রেণি ও সেকশনে স্থানান্তর করা হয়েছে।`,
+        `Moved ${afterRecords.length} student(s) to their updated class & section.`
+      )
+    );
   };
 
   const handlePromoteSelected = async () => {
     if (selectedIds.size === 0) return;
     const now = new Date().toISOString();
     const targets = students.filter(s => selectedIds.has(s.id));
+    const afterRecords: StudentRecord[] = [];
     for (const s of targets) {
       const history = [
         ...(s.academicHistory || []),
@@ -626,7 +1007,8 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
           remarks: `Promoted from ${s.className} (${s.academicYear})`,
         },
       ];
-      await erpDb.students.update(s.id, {
+      afterRecords.push({
+        ...s,
         className: promoteTargetClass,
         sectionName: promoteTargetSection,
         academicYear: promoteTargetYear,
@@ -635,6 +1017,16 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
         updatedBy: currentUser.username,
       });
     }
+    await erpDb.students.bulkPut(afterRecords);
+    void syncStudentsToServer(afterRecords);
+    pushUndoSnapshot({
+      labelBn: `প্রমোশন (${formatNum(targets.length, lang)} জন → ${promoteTargetClass})`,
+      labelEn: `Promote (${targets.length} → ${promoteTargetClass})`,
+      beforeRecords: targets,
+      createdIds: [],
+      afterRecords,
+      deletedIds: [],
+    });
     await recordErpAudit({
       actorUsername: currentUser.username,
       actorRole: currentUser.role,
@@ -663,6 +1055,17 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
         return;
       }
 
+      const autoMap = buildAutoColumnMap(parsed.headers);
+      const fallbackClassObj =
+        filterClass !== 'All'
+          ? classes.find(c => c.name === filterClass)
+          : classes.find(c => c.name === 'Class 6') || classes[0];
+      const defaultCls = fallbackClassObj?.name || classes[0]?.name || 'Class 6';
+      const defaultSec =
+        filterSection !== 'All'
+          ? filterSection
+          : fallbackClassObj?.sections[0]?.name || 'A';
+
       setImportPreview({
         fileName: file.name,
         fileSize: file.size,
@@ -671,10 +1074,11 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
         activeSheet: parsed.activeSheet || parsed.sheetNames?.[0] || '',
         headers: parsed.headers,
         rows: parsed.rows,
-        map: buildAutoColumnMap(parsed.headers),
-        defaultClass: filterClass !== 'All' ? filterClass : classes[0]?.name || 'Class 6',
-        defaultSection: filterSection !== 'All' ? filterSection : 'A',
+        map: autoMap,
+        defaultClass: defaultCls,
+        defaultSection: defaultSec,
         defaultYear: academicYear,
+        classOverrideMode: 'fallback',
         duplicateMode: 'upsert',
         attachedPhotos: {},
       });
@@ -773,6 +1177,8 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
       };
 
       const toUpsert: StudentRecord[] = [];
+      const beforeRecords: StudentRecord[] = [];
+      const createdIds: string[] = [];
       let insertedCount = 0;
       let updatedCount = 0;
       let skippedCount = 0;
@@ -789,8 +1195,16 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
 
         const rawStudentId = (m.studentId ? r[m.studentId] : '').trim();
         const rawAdmNo = (m.admissionNo ? r[m.admissionNo] : '').trim();
-        const rawClass = ((m.className ? r[m.className] : '') || importPreview.defaultClass || classes[0]?.name || 'Class 6').trim();
-        const rawSection = ((m.sectionName ? r[m.sectionName] : '') || importPreview.defaultSection || 'A').trim();
+        const excelClass = (m.className ? r[m.className] : '').trim();
+        const excelSection = (m.sectionName ? r[m.sectionName] : '').trim();
+        const rawClass =
+          importPreview.classOverrideMode === 'override_all'
+            ? (importPreview.defaultClass || classes[0]?.name || 'Class 6').trim()
+            : (excelClass || importPreview.defaultClass || classes[0]?.name || 'Class 6').trim();
+        const rawSection =
+          importPreview.classOverrideMode === 'override_all'
+            ? (importPreview.defaultSection || 'A').trim()
+            : (excelSection || importPreview.defaultSection || 'A').trim();
         const rawRoll = toAsciiDigits((m.rollNumber ? r[m.rollNumber] : '') || String(idx + 1)).trim();
         const rawYear = ((m.academicYear ? r[m.academicYear] : '') || importPreview.defaultYear || academicYear).trim();
 
@@ -866,14 +1280,27 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
           qrTokenRevokedAt: existing?.qrTokenRevokedAt,
         };
 
-        if (existing) updatedCount++;
-        else insertedCount++;
+        if (existing) {
+          updatedCount++;
+          beforeRecords.push(existing);
+        } else {
+          insertedCount++;
+          createdIds.push(record.id);
+        }
         toUpsert.push(record);
       });
 
       if (toUpsert.length > 0) {
         await erpDb.students.bulkPut(toUpsert);
         void syncStudentsToServer(toUpsert);
+        pushUndoSnapshot({
+          labelBn: `Excel ইমপোর্ট (${formatNum(insertedCount, lang)} নতুন, ${formatNum(updatedCount, lang)} আপডেট)`,
+          labelEn: `Excel import (${insertedCount} added, ${updatedCount} updated)`,
+          beforeRecords,
+          createdIds,
+          afterRecords: toUpsert,
+          deletedIds: [],
+        });
         await recordErpAudit({
           actorUsername: currentUser.username,
           actorRole: currentUser.role,
@@ -888,8 +1315,8 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
       onNotice(
         tr(
           lang,
-          `ইমপোর্ট সম্পন্ন: নতুন ${formatNum(insertedCount, lang)} জন, আপডেট ${formatNum(updatedCount, lang)} জন, বাদ ${formatNum(skippedCount, lang)} টি।`,
-          `Import complete: ${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped.`
+          `ইমপোর্ট সম্পন্ন: নতুন ${formatNum(insertedCount, lang)} জন, আপডেট ${formatNum(updatedCount, lang)} জন। ভুল হলে Undo বাটনে ক্লিক করে ফিরিয়ে নিন।`,
+          `Import complete: ${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped. Use Undo anytime to revert.`
         )
       );
     } finally {
@@ -1119,16 +1546,49 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
             </button>
           )}
 
-          {selectedIds.size > 0 && (
+          {/* Undo / Redo Segmented Control */}
+          <div className="inline-flex items-center rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5">
             <button
               type="button"
-              onClick={() => setIsPromoteOpen(true)}
-              className="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1.5"
+              disabled={historyBusy || undoStack.length === 0}
+              onClick={() => void handleUndo()}
+              title={
+                undoStack.length > 0
+                  ? `${tr(lang, 'পূর্বাবস্থায় ফিরুন (Ctrl+Z)', 'Undo (Ctrl+Z)')}: ${
+                      lang === 'bn'
+                        ? undoStack[undoStack.length - 1].labelBn
+                        : undoStack[undoStack.length - 1].labelEn
+                    }`
+                  : tr(lang, 'পূর্বাবস্থায় ফেরানোর কোনো কাজ নেই', 'Nothing to undo')
+              }
+              className="px-2.5 py-1.5 rounded-md font-semibold text-stone-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 whitespace-nowrap"
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              <span>{tr(lang, `প্রমোশন (${formatNum(selectedIds.size, lang)})`, `Promote (${selectedIds.size})`)}</span>
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'Undo', 'Undo')}</span>
+              {undoStack.length > 0 && (
+                <span className="font-mono text-[10px] text-stone-400">({undoStack.length})</span>
+              )}
             </button>
-          )}
+            <div className="w-px h-4 bg-stone-200 dark:bg-slate-700" />
+            <button
+              type="button"
+              disabled={historyBusy || redoStack.length === 0}
+              onClick={() => void handleRedo()}
+              title={
+                redoStack.length > 0
+                  ? `${tr(lang, 'পুনরায় করুন (Ctrl+Y)', 'Redo (Ctrl+Y)')}: ${
+                      lang === 'bn'
+                        ? redoStack[redoStack.length - 1].labelBn
+                        : redoStack[redoStack.length - 1].labelEn
+                    }`
+                  : tr(lang, 'পুনরায় করার কিছু নেই', 'Nothing to redo')
+              }
+              className="px-2.5 py-1.5 rounded-md font-semibold text-stone-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 whitespace-nowrap"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'Redo', 'Redo')}</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -1192,6 +1652,28 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
           <option value="All">{tr(lang, 'সকল অবস্থা', 'All Status')}</option>
         </select>
 
+        {filteredStudents.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedIds.size === filteredStudents.length) {
+                setSelectedIds(new Set());
+              } else {
+                setSelectedIds(new Set(filteredStudents.map(s => s.id)));
+              }
+            }}
+            className="px-3 py-2 rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 hover:bg-stone-100 dark:hover:bg-slate-800 font-semibold text-stone-700 dark:text-slate-200 whitespace-nowrap"
+          >
+            {selectedIds.size === filteredStudents.length
+              ? tr(lang, 'নির্বাচন বাতিল', 'Unselect All')
+              : tr(
+                  lang,
+                  `সব নির্বাচন (${formatNum(filteredStudents.length, lang)})`,
+                  `Select All (${filteredStudents.length})`
+                )}
+          </button>
+        )}
+
         {/* Table vs Photo Gallery View Toggle */}
         <div className="inline-flex items-center rounded-lg border border-stone-200 dark:border-slate-700 bg-[#f7f5f0] dark:bg-slate-900 p-0.5 ml-auto">
           <button
@@ -1229,6 +1711,55 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
           </button>
         </div>
       </div>
+
+      {/* Bulk Selection Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="rounded-xl border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="font-bold text-[#145343] dark:text-emerald-300 flex items-center gap-2 tabular-nums">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              {tr(
+                lang,
+                `${formatNum(selectedIds.size, lang)} জন শিক্ষার্থী নির্বাচিত হয়েছে — একসাথে শ্রেণি পরিবর্তন, প্রমোশন বা মুছে ফেলুন`,
+                `${selectedIds.size} student(s) selected — change class, promote, or delete in bulk`
+              )}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openMoveClassModal}
+              className="px-3 py-1.5 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white font-bold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'শ্রেণি/সেকশন ঠিক করুন', 'Fix / Move Class')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPromoteOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowUpRight className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'প্রমোশন', 'Promote')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsBulkDeleteOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'একসাথে মুছুন', 'Delete Selected')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-stone-700 dark:text-slate-200 font-semibold whitespace-nowrap"
+            >
+              {tr(lang, 'বাতিল', 'Clear')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Table or Photo Gallery View */}
       {viewMode === 'table' ? (
@@ -2036,6 +2567,243 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
         </div>
       )}
 
+      {/* Bulk & Per-Student Fix / Move Class Modal */}
+      {isMoveClassOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#141a20] rounded-2xl border border-stone-200 dark:border-slate-800 w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-xs">
+            <div className="flex items-start justify-between gap-3 border-b border-stone-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
+                  <span>
+                    {tr(
+                      lang,
+                      `${formatNum(selectedIds.size, lang)} জন শিক্ষার্থীর সঠিক শ্রেণি ও সেকশন ঠিক করুন`,
+                      `Fix / Move Class & Section (${selectedIds.size} Students)`
+                    )}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5">
+                  {tr(
+                    lang,
+                    'উপরে একবারে সবার শ্রেণি সেট করুন অথবা নিচের তালিকায় প্রতিটি শিক্ষার্থীর পাশে তার সঠিক শ্রেণি নির্বাচন করুন।',
+                    'Apply one class/section to all selected students at once, or pick each student’s individual class below.'
+                  )}
+                </p>
+              </div>
+              <button type="button" onClick={() => setIsMoveClassOpen(false)} className="p-1 rounded hover:bg-stone-100 dark:hover:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Quick Bulk Apply Bar */}
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/60 p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              <div className="sm:col-span-4">
+                <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
+                  {tr(lang, 'সঠিক শ্রেণি (সবাইকে দিন)', 'Target Class')}
+                </label>
+                <select
+                  value={moveBulkClass}
+                  onChange={e => {
+                    const cls = classes.find(c => c.name === e.target.value);
+                    setMoveBulkClass(e.target.value);
+                    setMoveBulkSection(cls?.sections[0]?.name || 'A');
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
+                >
+                  {classes.map(c => (
+                    <option key={c.id} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
+                  {tr(lang, 'সঠিক সেকশন', 'Target Section')}
+                </label>
+                <select
+                  value={moveBulkSection}
+                  onChange={e => setMoveBulkSection(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  {(classes.find(c => c.name === moveBulkClass)?.sections || [{ id: 'a', name: 'A' }]).map(s => (
+                    <option key={s.id} value={s.name}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
+                  {tr(lang, 'শিক্ষাবর্ষ', 'Academic Year')}
+                </label>
+                <select
+                  value={moveBulkYearMode}
+                  onChange={e => setMoveBulkYearMode(e.target.value as 'keep' | 'set')}
+                  className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="keep">{tr(lang, 'বর্তমান বছর রাখুন', 'Keep Existing Year')}</option>
+                  <option value="set">{tr(lang, 'বছর পরিবর্তন করুন', 'Set Academic Year')}</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={handleApplyClassToAllSelected}
+                  className="w-full px-3 py-2 rounded-lg border border-[#bfd5cc] dark:border-emerald-800 bg-[#eef5f2] dark:bg-emerald-950/60 hover:bg-[#dfeee8] text-[#145343] dark:text-emerald-300 font-bold whitespace-nowrap"
+                >
+                  {tr(lang, 'সবাইকে দিন', 'Apply All')}
+                </button>
+              </div>
+              {moveBulkYearMode === 'set' && (
+                <div className="sm:col-span-12">
+                  <input
+                    type="text"
+                    value={moveBulkYear}
+                    onChange={e => setMoveBulkYear(e.target.value)}
+                    placeholder="2026-2027"
+                    className="w-full sm:w-48 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Per-student fine-tune table */}
+            <div className="border border-stone-200 dark:border-slate-800 rounded-xl overflow-x-auto max-h-72">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-stone-50 dark:bg-slate-900 sticky top-0 border-b border-stone-200 dark:border-slate-800 text-stone-500">
+                  <tr>
+                    <th className="p-2.5">{tr(lang, 'রোল / ID', 'Roll / ID')}</th>
+                    <th className="p-2.5">{tr(lang, 'শিক্ষার্থী', 'Student')}</th>
+                    <th className="p-2.5">{tr(lang, 'বর্তমান শ্রেণি', 'Current')}</th>
+                    <th className="p-2.5">{tr(lang, 'নতুন শ্রেণি', 'New Class')}</th>
+                    <th className="p-2.5">{tr(lang, 'নতুন সেকশন', 'New Section')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
+                  {students
+                    .filter(s => selectedIds.has(s.id))
+                    .map(stu => {
+                      const assigned = movePerStudentMap[stu.id] || {
+                        className: stu.className,
+                        sectionName: stu.sectionName,
+                      };
+                      const clsSections =
+                        classes.find(c => c.name === assigned.className)?.sections || [{ id: 'a', name: 'A' }];
+                      const changed =
+                        assigned.className !== stu.className || assigned.sectionName !== stu.sectionName;
+                      return (
+                        <tr key={stu.id} className={changed ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : ''}>
+                          <td className="p-2 font-mono tabular-nums">
+                            #{formatNum(stu.rollNumber || '-', lang)} · {stu.studentId}
+                          </td>
+                          <td className="p-2 font-semibold text-stone-900 dark:text-white">
+                            {lang === 'bn' ? stu.nameBn || stu.nameEn : stu.nameEn}
+                          </td>
+                          <td className="p-2 text-stone-500">
+                            {stu.className} ({stu.sectionName})
+                          </td>
+                          <td className="p-2">
+                            <select
+                              value={assigned.className}
+                              onChange={e => {
+                                const clsObj = classes.find(c => c.name === e.target.value);
+                                setMovePerStudentMap(prev => ({
+                                  ...prev,
+                                  [stu.id]: {
+                                    className: e.target.value,
+                                    sectionName: clsObj?.sections[0]?.name || 'A',
+                                  },
+                                }));
+                              }}
+                              className="px-2 py-1 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
+                            >
+                              {classes.map(c => (
+                                <option key={c.id} value={c.name}>{c.name}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="p-2">
+                            <select
+                              value={assigned.sectionName}
+                              onChange={e =>
+                                setMovePerStudentMap(prev => ({
+                                  ...prev,
+                                  [stu.id]: {
+                                    ...assigned,
+                                    sectionName: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="px-2 py-1 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            >
+                              {clsSections.map(sec => (
+                                <option key={sec.id} value={sec.name}>{sec.name}</option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsMoveClassOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-stone-200 dark:border-slate-700"
+              >
+                {tr(lang, 'বাতিল', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCommitMoveClass()}
+                className="px-4 py-2 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white font-bold"
+              >
+                {tr(lang, 'পরিবর্তন সংরক্ষণ করুন', 'Save Class Changes')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Confirmation Modal */}
+      {isBulkDeleteOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#141a20] rounded-xl border border-stone-200 dark:border-slate-800 w-full max-w-md p-5 space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-rose-700 dark:text-rose-400">
+              {tr(
+                lang,
+                `${formatNum(selectedIds.size, lang)} জন শিক্ষার্থী একসাথে মুছবেন?`,
+                `Delete ${selectedIds.size} Selected Student(s)?`
+              )}
+            </h3>
+            <p className="text-stone-600 dark:text-slate-300">
+              {tr(
+                lang,
+                'নির্বাচিত শিক্ষার্থীরা তালিকা ও অ্যাটেনডেন্স সার্ভার থেকে মুছে যাবে। তবে ভুল হলে উপরের Undo বাটনে ক্লিক করে সাথে সাথে ফিরিয়ে আনতে পারবেন।',
+                'Selected students will be removed locally and from the attendance server. You can revert immediately using Undo.'
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsBulkDeleteOpen(false)}
+                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700"
+              >
+                {tr(lang, 'বাতিল', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmBulkDelete()}
+                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold"
+              >
+                {tr(lang, 'হ্যাঁ, মুছে ফেলুন', 'Delete Selected')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Bulk Promotion Modal */}
       {isPromoteOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -2090,8 +2858,8 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
                 <p className="text-[11px] text-stone-500 dark:text-slate-400">
                   {tr(
                     lang,
-                    'কলাম মিলিয়ে নিন, ডিফল্ট শ্রেণি/সেকশন ঠিক করুন এবং চাইলে শিক্ষার্থীদের ছবি ফাইলও একসাথে যুক্ত করুন।',
-                    'Verify column mapping, fallback Class/Section defaults, duplicate mode, and optional student photos.'
+                    'কলাম মিলিয়ে নিন, সঠিক শ্রেণি/সেকশন নিশ্চিত করুন এবং চাইলে শিক্ষার্থীদের ছবি ফাইলও একসাথে যুক্ত করুন।',
+                    'Verify column mapping, target Class/Section rules, duplicate mode, and optional student photos.'
                   )}
                 </p>
               </div>
@@ -2100,8 +2868,38 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
               </button>
             </div>
 
-            {/* Sheet, Fallback Defaults & Duplicate Handling */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-stone-50 dark:bg-slate-900/60 p-3.5 rounded-xl border border-stone-200 dark:border-slate-800">
+            {/* Warning if Class column is missing or blank */}
+            {(!importPreview.map.className ||
+              importPreview.rows.some(r => !(r[importPreview.map.className] || '').trim())) && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <div>
+                  <div className="font-bold">
+                    {!importPreview.map.className
+                      ? tr(
+                          lang,
+                          `এক্সেলে "Class" কলাম মেলানো হয়নি — সকল শিক্ষার্থী "${importPreview.defaultClass} (${importPreview.defaultSection})" শ্রেণিতে যুক্ত হবে!`,
+                          `No "Class" column is mapped — ALL rows will go into "${importPreview.defaultClass} (${importPreview.defaultSection})"!`
+                        )
+                      : tr(
+                          lang,
+                          `কিছু সারিতে শ্রেণি খালি আছে — খালি সারিগুলো "${importPreview.defaultClass} (${importPreview.defaultSection})" শ্রেণিতে যাবে।`,
+                          `Some rows have an empty Class cell — empty rows will use "${importPreview.defaultClass} (${importPreview.defaultSection})".`
+                        )}
+                  </div>
+                  <div className="text-[11px] opacity-90">
+                    {tr(
+                      lang,
+                      'সঠিক শ্রেণিতে নিতে নিচে "লক্ষ্য শ্রেণি" পরিবর্তন করুন অথবা কলাম ম্যাপিংয়ে Class কলাম সিলেক্ট করুন।',
+                      'Pick the right Target Class below or map your Excel Class column before importing.'
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Sheet, Target Class/Section, Class Rule & Duplicate Handling */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 bg-stone-50 dark:bg-slate-900/60 p-3.5 rounded-xl border border-stone-200 dark:border-slate-800">
               {importPreview.sheetNames.length > 0 && (
                 <div>
                   <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
@@ -2126,7 +2924,7 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
 
               <div>
                 <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
-                  {tr(lang, 'ডিফল্ট শ্রেণি (না থাকলে)', 'Fallback Class')}
+                  {tr(lang, 'লক্ষ্য/ডিফল্ট শ্রেণি', 'Target / Fallback Class')}
                 </label>
                 <select
                   value={importPreview.defaultClass}
@@ -2136,7 +2934,7 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
                       p ? { ...p, defaultClass: e.target.value, defaultSection: cls?.sections[0]?.name || p.defaultSection } : null
                     );
                   }}
-                  className="w-full px-2.5 py-1.5 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  className="w-full px-2.5 py-1.5 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
                 >
                   {classes.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
                 </select>
@@ -2144,7 +2942,7 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
 
               <div>
                 <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
-                  {tr(lang, 'ডিফল্ট সেকশন', 'Fallback Section')}
+                  {tr(lang, 'লক্ষ্য/ডিফল্ট সেকশন', 'Target Section')}
                 </label>
                 <input
                   type="text"
@@ -2156,7 +2954,30 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
 
               <div>
                 <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
-                  {tr(lang, 'ডিফল্ট শিক্ষাবর্ষ', 'Fallback Year')}
+                  {tr(lang, 'শ্রেণি প্রয়োগ নিয়ম', 'Class Rule')}
+                </label>
+                <select
+                  value={importPreview.classOverrideMode}
+                  onChange={e =>
+                    setImportPreview(p =>
+                      p
+                        ? {
+                            ...p,
+                            classOverrideMode: e.target.value as ImportPreviewState['classOverrideMode'],
+                          }
+                        : null
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="fallback">{tr(lang, 'এক্সেলে না থাকলে এটি দিন', 'Use when Excel cell is empty')}</option>
+                  <option value="override_all">{tr(lang, 'সবাইকে উপরের শ্রেণিতে দিন', 'Force all rows to Target Class')}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-stone-600 dark:text-slate-400 mb-1">
+                  {tr(lang, 'শিক্ষাবর্ষ', 'Academic Year')}
                 </label>
                 <input
                   type="text"
@@ -2243,22 +3064,40 @@ export const StudentManagementModule: React.FC<StudentManagementModuleProps> = (
               ))}
             </div>
 
-            {/* Preview Table */}
+            {/* Preview Table with Resolved Destination Class */}
             <div className="overflow-x-auto border border-stone-200 dark:border-slate-800 rounded-lg max-h-56">
               <table className="w-full text-[11px] text-left">
                 <thead className="bg-stone-50 dark:bg-slate-900 sticky top-0">
                   <tr>
                     <th className="p-2 text-stone-500">#</th>
+                    <th className="p-2 whitespace-nowrap text-[#145343] dark:text-emerald-400">
+                      {tr(lang, 'গন্তব্য শ্রেণি', 'Resolved Class')}
+                    </th>
                     {importPreview.headers.map(h => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
-                  {importPreview.rows.slice(0, 12).map((r, i) => (
-                    <tr key={i}>
-                      <td className="p-2 font-mono text-stone-400">{i + 1}</td>
-                      {importPreview.headers.map(h => <td key={h} className="p-2 whitespace-nowrap">{r[h]}</td>)}
-                    </tr>
-                  ))}
+                  {importPreview.rows.slice(0, 12).map((r, i) => {
+                    const clsCol = importPreview.map.className;
+                    const secCol = importPreview.map.sectionName;
+                    const resolvedCls =
+                      importPreview.classOverrideMode === 'override_all'
+                        ? importPreview.defaultClass
+                        : (clsCol ? r[clsCol] : '').trim() || importPreview.defaultClass;
+                    const resolvedSec =
+                      importPreview.classOverrideMode === 'override_all'
+                        ? importPreview.defaultSection
+                        : (secCol ? r[secCol] : '').trim() || importPreview.defaultSection;
+                    return (
+                      <tr key={i}>
+                        <td className="p-2 font-mono text-stone-400">{i + 1}</td>
+                        <td className="p-2 whitespace-nowrap font-bold text-[#145343] dark:text-emerald-300">
+                          {resolvedCls} ({resolvedSec})
+                        </td>
+                        {importPreview.headers.map(h => <td key={h} className="p-2 whitespace-nowrap">{r[h]}</td>)}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

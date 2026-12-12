@@ -233,6 +233,24 @@ export async function syncStudentsToServer(students: StudentRecord[]): Promise<v
   }
 }
 
+export async function deleteStudentsOnServer(studentDbIds: string[]): Promise<void> {
+  if (studentDbIds.length === 0) return;
+  const token = await resolveAuthBearerToken();
+  if (!token) return;
+  try {
+    await fetch('/api/qr-attendance/students/delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ studentDbIds }),
+    });
+  } catch {
+    // Offline or unreachable — harmless
+  }
+}
+
 export async function syncLeavesToServer(leaves: StudentLeaveRecord[]): Promise<void> {
   const token = await resolveAuthBearerToken();
   if (!token) return;
