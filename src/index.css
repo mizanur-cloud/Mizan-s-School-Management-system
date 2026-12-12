@@ -186,6 +186,56 @@
   animation: spotlightProgressSweep 5000ms linear forwards;
 }
 
+@keyframes attendanceBadgeEntry {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes attendanceRecordEntryA {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes attendanceRecordEntryB {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-attendance-entry {
+  animation: attendanceBadgeEntry 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-attendance-record-entry-a {
+  animation: attendanceRecordEntryA 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+.animate-attendance-record-entry-b {
+  animation: attendanceRecordEntryB 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
 /* Theme Mood 2: Icon Logo Mood — Translucent frosted glass so crisp full-color crest shines cleanly on desktop & mobile */
 html[data-theme-mood='icon'] :is(main, aside) :is(.bg-white\/75, .bg-white\/84, .bg-white\/85, .bg-white\/86, .bg-white\/88, .bg-white\/90, .bg-white\/92) {
   background-color: rgba(255, 255, 255, 0.52);
@@ -219,7 +269,10 @@ html[data-theme-mood='classic'] :is(header, footer, nav[aria-label='Mobile Navig
   .animate-pulse,
   .animate-spotlight-enter,
   .animate-spotlight-exit,
-  .animate-spotlight-progress {
+  .animate-spotlight-progress,
+  .animate-attendance-entry,
+  .animate-attendance-record-entry-a,
+  .animate-attendance-record-entry-b {
     animation: none !important;
   }
 }

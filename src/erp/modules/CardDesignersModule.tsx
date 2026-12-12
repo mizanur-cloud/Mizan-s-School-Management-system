@@ -4,6 +4,7 @@ import { CreditCard, Download, FileBadge, Printer, Save } from 'lucide-react';
 import { DEFAULT_ADMIT_TEMPLATE, DEFAULT_ID_TEMPLATE, erpDb } from '../../db/erpDatabase';
 import { tr } from '../i18n';
 import { exportElementsToPdf } from '../services/erpExportService';
+import { buildStudentQrPayload, ensureStudentsHaveQrTokens } from '../../utils/studentQrUtils';
 import {
   DesignerElement,
   DesignTemplateRecord,
@@ -187,9 +188,9 @@ export const AdmitCardDesignerModule: React.FC<AdmitCardDesignerModuleProps> = (
                 </div>
               )}
               {el.kind === 'student_photo' && (
-                <div className="w-full h-full border border-slate-300 bg-slate-50 flex items-center justify-center">
+                <div className="w-full h-full border border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden">
                   {st?.photoDataUrl ? (
-                    <img src={st.photoDataUrl} alt={st.nameEn} className="w-full h-full object-cover" />
+                    <img src={st.photoDataUrl} alt={st.nameEn} className="w-full h-full object-cover object-top" />
                   ) : (
                     <span className="text-[9px] text-slate-400">Photo</span>
                   )}
@@ -241,6 +242,12 @@ export const AdmitCardDesignerModule: React.FC<AdmitCardDesignerModuleProps> = (
           </h2>
           <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
             {tr(lang, 'ড্র্যাগ অ্যান্ড ড্রপ লেআউট, প্রতি A4 পাতায় ২টি এডমিট কার্ড ও এক-ক্লিক বাল্ক PDF।', 'Drag-and-drop layout, 2 admit cards per A4 page, and bulk PDF export.')}
+            {filteredStudents.length > 0 && (
+              <span className="ml-2 font-semibold text-emerald-700 dark:text-emerald-400">
+                ({tr(lang, 'ছবি সংযুক্ত:', 'Photos:')}{' '}
+                {filteredStudents.filter(s => Boolean(s.photoDataUrl)).length}/{filteredStudents.length})
+              </span>
+            )}
           </p>
         </div>
 
@@ -520,17 +527,30 @@ export const IdCardDesignerModule: React.FC<IdCardDesignerModuleProps> = ({
     let cancelled = false;
     async function genQrs() {
       const next: Record<string, string> = {};
-      for (const p of people.slice(0, 40)) {
-        const payload = `${profile.nameEn}|${p.code}|${p.name}|${p.phone}`;
-        next[p.id] = await QRCode.toDataURL(payload, { width: 120, margin: 1 });
+      if (targetType === 'student') {
+        const activeTargetStudents = students.filter(
+          s => s.status === 'Active' && (classFilter === 'All' || s.className === classFilter)
+        );
+        const provisioned = await ensureStudentsHaveQrTokens(activeTargetStudents);
+        if (cancelled) return;
+        for (const stu of provisioned) {
+          const payload = buildStudentQrPayload(stu);
+          if (!payload) continue;
+          next[stu.id] = await QRCode.toDataURL(payload, { width: 160, margin: 1 });
+        }
+      } else {
+        for (const p of people) {
+          const payload = `idsc-staff:${p.code}`;
+          next[p.id] = await QRCode.toDataURL(payload, { width: 160, margin: 1 });
+        }
       }
       if (!cancelled) setQrMap(next);
     }
-    genQrs();
+    void genQrs();
     return () => {
       cancelled = true;
     };
-  }, [people, profile.nameEn]);
+  }, [targetType, students, classFilter, people]);
 
   const classes = useMemo(() => Array.from(new Set(students.map(s => s.className))).sort(), [students]);
 
@@ -678,7 +698,7 @@ export const IdCardDesignerModule: React.FC<IdCardDesignerModuleProps> = ({
             {tr(lang, 'কার্ড তৈরির জন্য কোনো রেকর্ড পাওয়া যায়নি।', 'No active records found for ID card generation.')}
           </div>
         ) : (
-          people.slice(0, 24).map(person => (
+          people.map(person => (
             <div
               key={person.id}
               className="relative bg-white text-slate-900 border-2 rounded-lg overflow-hidden shadow-xs flex flex-col justify-between p-3"
@@ -707,7 +727,7 @@ export const IdCardDesignerModule: React.FC<IdCardDesignerModuleProps> = ({
                   <div className={`flex ${orientation === 'landscape' ? 'flex-row items-center gap-3' : 'flex-col items-center text-center gap-1.5'} my-auto`}>
                     <div className="w-16 h-20 rounded border border-stone-300 bg-stone-50 overflow-hidden shrink-0 flex items-center justify-center">
                       {person.photo ? (
-                        <img src={person.photo} alt={person.name} className="w-full h-full object-cover" />
+                        <img src={person.photo} alt={person.name} className="w-full h-full object-cover object-top" />
                       ) : (
                         <span className="text-[10px] text-stone-400">Photo</span>
                       )}

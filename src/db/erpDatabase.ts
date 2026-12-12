@@ -15,17 +15,24 @@ import {
   LearningIndicatorRecord,
   LeaveRequestRecord,
   NoticeRecord,
+  OcrOfflineQueueItem,
+  QrAttendanceLogRecord,
+  QrAttendanceSessionRecord,
+  QrAttendanceSettings,
+  QrOfflineQueueItem,
   SalaryRecord,
   ScholarshipRecord,
   SchoolProfile,
   SeatPlanRecord,
   StaffRecord,
   StudentAttendanceRecord,
+  StudentLeaveRecord,
   StudentMarkEntry,
   StudentRecord,
   TeacherAttendanceRecord,
 } from '../erp/types';
 import { INITIAL_SETTINGS, INITIAL_SUBJECTS, INITIAL_TEACHERS } from '../data/initialData';
+import { generateSecureQrToken } from '../utils/qrTokenGenerator';
 
 export class SchoolErpDatabase extends Dexie {
   schoolProfile!: Table<SchoolProfile, string>;
@@ -52,6 +59,12 @@ export class SchoolErpDatabase extends Dexie {
   erpUsers!: Table<ErpUserAccount, string>;
   erpAuditLogs!: Table<ErpAuditLog, string>;
   erpSettings!: Table<ErpGlobalSettings, string>;
+  qrAttendanceSettings!: Table<QrAttendanceSettings, string>;
+  qrAttendanceSessions!: Table<QrAttendanceSessionRecord, string>;
+  qrAttendanceLogs!: Table<QrAttendanceLogRecord, string>;
+  studentLeaves!: Table<StudentLeaveRecord, string>;
+  qrOfflineQueue!: Table<QrOfflineQueueItem, string>;
+  ocrOfflineQueue!: Table<OcrOfflineQueueItem, string>;
 
   constructor() {
     super('IDSC_School_ERP_DB');
@@ -81,8 +94,91 @@ export class SchoolErpDatabase extends Dexie {
       erpAuditLogs: 'id, timestamp, module, actorUsername',
       erpSettings: 'id',
     });
+
+    this.version(2).stores({
+      schoolProfile: 'id',
+      students: 'id, studentId, admissionNo, className, sectionName, rollNumber, academicYear, status, qrToken',
+      staff: 'id, employeeId, department, designation, employmentStatus, linkedTeacherId',
+      studentAttendance: 'id, date, className, sectionName, academicYear',
+      teacherAttendance: 'id, date',
+      leaveRequests: 'id, staffId, status, startDate',
+      salaryRecords: 'id, staffId, month, status, receiptNo',
+      exams: 'id, academicYear, className, examType, startDate',
+      marks: 'id, examId, studentId, className, sectionName',
+      gradingRules: 'id, isDefault, sourceType',
+      designTemplates: 'id, type, isDefault',
+      examRoutines: 'id, examId, academicYear',
+      seatPlans: 'id, examId, academicYear',
+      feeCategories: 'id, type',
+      feePayments: 'id, receiptNo, studentId, className, paymentDate, academicYear',
+      certificates: 'id, certificateNo, type, studentId, issueDate',
+      homeworks: 'id, date, className, sectionName, subjectName',
+      learningIndicators: 'id, className, subjectName',
+      learningEvaluations: 'id, academicYear, term, studentId, className, indicatorId',
+      scholarships: 'id, academicYear, studentId, className, status',
+      notices: 'id, category, publishDate, isPinned',
+      erpUsers: 'id, username, role, isActive',
+      erpAuditLogs: 'id, timestamp, module, actorUsername',
+      erpSettings: 'id',
+      qrAttendanceSettings: 'id',
+      qrAttendanceSessions: 'id, sessionKey, date, academicYear, className, sectionName, status',
+      qrAttendanceLogs: 'id, &[sessionKey+studentDbId], sessionKey, date, academicYear, className, sectionName, studentDbId, studentId, syncStatus',
+      studentLeaves: 'id, studentDbId, studentId, className, sectionName, startDate, endDate, status',
+      qrOfflineQueue: 'id, sessionKey, date, status, createdAt',
+    });
+
+    this.version(3).stores({
+      schoolProfile: 'id',
+      students: 'id, studentId, admissionNo, className, sectionName, rollNumber, academicYear, status, qrToken',
+      staff: 'id, employeeId, department, designation, employmentStatus, linkedTeacherId',
+      studentAttendance: 'id, date, className, sectionName, academicYear',
+      teacherAttendance: 'id, date',
+      leaveRequests: 'id, staffId, status, startDate',
+      salaryRecords: 'id, staffId, month, status, receiptNo',
+      exams: 'id, academicYear, className, examType, startDate',
+      marks: 'id, examId, studentId, className, sectionName',
+      gradingRules: 'id, isDefault, sourceType',
+      designTemplates: 'id, type, isDefault',
+      examRoutines: 'id, examId, academicYear',
+      seatPlans: 'id, examId, academicYear',
+      feeCategories: 'id, type',
+      feePayments: 'id, receiptNo, studentId, className, paymentDate, academicYear',
+      certificates: 'id, certificateNo, type, studentId, issueDate',
+      homeworks: 'id, date, className, sectionName, subjectName',
+      learningIndicators: 'id, className, subjectName',
+      learningEvaluations: 'id, academicYear, term, studentId, className, indicatorId',
+      scholarships: 'id, academicYear, studentId, className, status',
+      notices: 'id, category, publishDate, isPinned',
+      erpUsers: 'id, username, role, isActive',
+      erpAuditLogs: 'id, timestamp, module, actorUsername',
+      erpSettings: 'id',
+      qrAttendanceSettings: 'id',
+      qrAttendanceSessions: 'id, sessionKey, date, academicYear, className, sectionName, status',
+      qrAttendanceLogs: 'id, &[sessionKey+studentDbId], sessionKey, date, academicYear, className, sectionName, studentDbId, studentId, syncStatus',
+      studentLeaves: 'id, studentDbId, studentId, className, sectionName, startDate, endDate, status',
+      qrOfflineQueue: 'id, sessionKey, date, status, createdAt',
+      ocrOfflineQueue: 'id, sessionKey, date, status, createdAt',
+    });
   }
 }
+
+export const DEFAULT_QR_ATTENDANCE_SETTINGS: QrAttendanceSettings = {
+  id: 'primary',
+  openingTime: '07:00',
+  lateCutoffTime: '08:15',
+  closingTime: '17:00',
+  enforceTimeWindow: false,
+  duplicateScanBehavior: 'reject',
+  attendanceMode: 'daily',
+  scannerAllowedRoles: ['admin', 'teacher'],
+  qrRegenAllowedRoles: ['admin'],
+  correctionAllowedRoles: ['admin', 'teacher'],
+  ocrConfidenceThreshold: 75,
+  ocrCooldownMs: 3000,
+  ocrRequireConfirmation: false,
+  ocrEnginePreference: 'hybrid',
+  updatedAt: new Date().toISOString(),
+};
 
 export const erpDb = new SchoolErpDatabase();
 
@@ -399,6 +495,29 @@ export async function initializeErpDatabase(): Promise<void> {
       }
     }
   }
+
+  // Ensure default QR Attendance settings exist
+  const existingQrSettings = await erpDb.qrAttendanceSettings.get('primary');
+  if (!existingQrSettings) {
+    await erpDb.qrAttendanceSettings.put({
+      ...DEFAULT_QR_ATTENDANCE_SETTINGS,
+      updatedAt: now,
+    });
+  }
+
+  // Auto-generate cryptographically secure opaque QR tokens for all existing students without one
+  const allStudents = await erpDb.students.toArray();
+  const studentsNeedingToken = allStudents.filter(s => !s.qrToken);
+  if (studentsNeedingToken.length > 0) {
+    const updatedStudents = studentsNeedingToken.map(s => ({
+      ...s,
+      qrToken: generateSecureQrToken(),
+      qrTokenVersion: s.qrTokenVersion || 1,
+      qrTokenStatus: s.qrTokenStatus || ('active' as const),
+      qrTokenGeneratedAt: s.qrTokenGeneratedAt || now,
+    }));
+    await erpDb.students.bulkPut(updatedStudents);
+  }
 }
 
 export interface FullErpBackupPayload {
@@ -430,6 +549,12 @@ export interface FullErpBackupPayload {
     erpUsers: ErpUserAccount[];
     erpAuditLogs: ErpAuditLog[];
     erpSettings: ErpGlobalSettings[];
+    qrAttendanceSettings?: QrAttendanceSettings[];
+    qrAttendanceSessions?: QrAttendanceSessionRecord[];
+    qrAttendanceLogs?: QrAttendanceLogRecord[];
+    studentLeaves?: StudentLeaveRecord[];
+    qrOfflineQueue?: QrOfflineQueueItem[];
+    ocrOfflineQueue?: OcrOfflineQueueItem[];
   };
   routineLocalStorage: Record<string, string>;
 }
@@ -452,7 +577,7 @@ export async function exportCompleteErpBackup(): Promise<FullErpBackupPayload> {
   });
 
   const payload: FullErpBackupPayload = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     appName: 'IDSC Smart School ERP',
     indexedDb: {
@@ -480,6 +605,12 @@ export async function exportCompleteErpBackup(): Promise<FullErpBackupPayload> {
       erpUsers: await erpDb.erpUsers.toArray(),
       erpAuditLogs: await erpDb.erpAuditLogs.toArray(),
       erpSettings: await erpDb.erpSettings.toArray(),
+      qrAttendanceSettings: await erpDb.qrAttendanceSettings.toArray(),
+      qrAttendanceSessions: await erpDb.qrAttendanceSessions.toArray(),
+      qrAttendanceLogs: await erpDb.qrAttendanceLogs.toArray(),
+      studentLeaves: await erpDb.studentLeaves.toArray(),
+      qrOfflineQueue: await erpDb.qrOfflineQueue.toArray(),
+      ocrOfflineQueue: await erpDb.ocrOfflineQueue.toArray(),
     },
     routineLocalStorage,
   };
@@ -520,6 +651,12 @@ export async function restoreCompleteErpBackup(payload: FullErpBackupPayload): P
     if (dbData.erpUsers?.length) await erpDb.erpUsers.bulkPut(dbData.erpUsers);
     if (dbData.erpAuditLogs?.length) await erpDb.erpAuditLogs.bulkPut(dbData.erpAuditLogs);
     if (dbData.erpSettings?.length) await erpDb.erpSettings.bulkPut(dbData.erpSettings);
+    if (dbData.qrAttendanceSettings?.length) await erpDb.qrAttendanceSettings.bulkPut(dbData.qrAttendanceSettings);
+    if (dbData.qrAttendanceSessions?.length) await erpDb.qrAttendanceSessions.bulkPut(dbData.qrAttendanceSessions);
+    if (dbData.qrAttendanceLogs?.length) await erpDb.qrAttendanceLogs.bulkPut(dbData.qrAttendanceLogs);
+    if (dbData.studentLeaves?.length) await erpDb.studentLeaves.bulkPut(dbData.studentLeaves);
+    if (dbData.qrOfflineQueue?.length) await erpDb.qrOfflineQueue.bulkPut(dbData.qrOfflineQueue);
+    if (dbData.ocrOfflineQueue?.length) await erpDb.ocrOfflineQueue.bulkPut(dbData.ocrOfflineQueue);
   });
 
   if (payload.routineLocalStorage) {

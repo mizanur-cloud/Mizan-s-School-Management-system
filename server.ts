@@ -7,6 +7,8 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createAttendanceContextAndQrRouter } from './server/qrAttendanceService';
+import { createOcrAttendanceRouter } from './server/ocrAttendanceService';
 
 dotenv.config();
 
@@ -229,12 +231,29 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   // Never set X-Frame-Options or frame-ancestors so AI Studio preview iframe works cleanly
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
   next();
 });
 
 app.use(express.json({ limit: '22mb' }));
 app.use(express.urlencoded({ extended: true, limit: '22mb' }));
+
+const attendanceRouters = createAttendanceContextAndQrRouter({
+  verifyFirebaseBearer: async (token: string) => {
+    const verified = await verifyFirebaseIdToken(token);
+    const { role, status } = await resolveUserRoleAndStatus(verified.email, token);
+    if (role === 'viewer') return null;
+    if (role === 'admin' && status !== 'active') return null;
+    return {
+      username: verified.email.toLowerCase(),
+      role: 'admin',
+      authSource: 'firebase',
+    };
+  },
+});
+
+app.use('/api/qr-attendance', attendanceRouters.qrRouter);
+app.use('/api/ocr-attendance', createOcrAttendanceRouter(attendanceRouters.context));
 
 // Server-side RBAC session verification endpoint
 app.get('/api/auth/status', async (req: Request, res: Response) => {

@@ -23,7 +23,7 @@ import {
 } from '../../db/erpDatabase';
 import { formatNum, tr } from '../i18n';
 import { recordErpAudit } from '../security';
-import { autoMatchColumn, ExtractedDocumentResult, parseDocumentLocally } from '../services/documentImportService';
+import { autoMatchColumn, ExtractedDocumentResult, parseDocumentLocally, toAsciiDigits } from '../services/documentImportService';
 import {
   exportRowsToCsv,
   exportRowsToExcel,
@@ -31,6 +31,8 @@ import {
   exportRowsToWord,
 } from '../services/erpExportService';
 import { computeExamResults } from '../services/resultCalculator';
+import { generateSecureQrToken } from '../../utils/qrTokenGenerator';
+import { syncStudentsToServer } from '../services/qrAttendanceClient';
 import {
   ErpGlobalSettings,
   ErpLanguage,
@@ -329,14 +331,18 @@ export const ReportCenterModule: React.FC<ReportCenterModuleProps> = ({
       };
     }
     if (kind === 'student_attendance') {
+      const list = studentAttendance.filter(a => classFilter === 'All' || a.className === classFilter);
       return {
         title: 'Student Attendance Summary',
-        headers: ['Date', 'Class', 'Section', 'Total Marked', 'Present / Late', 'Absent'],
-        rows: studentAttendance.map(a => {
+        headers: ['Date', 'Class', 'Section', 'Total', 'Present', 'Late', 'Absent', 'Leave', 'Attendance %'],
+        rows: list.map(a => {
           const vals = Object.values(a.records);
-          const pres = vals.filter(v => v === 'Present' || v === 'Late').length;
+          const pres = vals.filter(v => v === 'Present').length;
+          const late = vals.filter(v => v === 'Late').length;
           const abs = vals.filter(v => v === 'Absent').length;
-          return [a.date, a.className, a.sectionName, vals.length, pres, abs];
+          const lve = vals.filter(v => v === 'Leave').length;
+          const pct = vals.length > 0 ? Math.round(((pres + late) / vals.length) * 100) : 0;
+          return [a.date, a.className, a.sectionName, vals.length, pres, late, abs, lve, `${pct}%`];
         }),
       };
     }
@@ -443,7 +449,7 @@ export const ReportCenterModule: React.FC<ReportCenterModuleProps> = ({
           <option value="learning">{tr(lang, 'শিখন অগ্রগতি', 'Learning Progress')}</option>
         </select>
 
-        {kind === 'students' && (
+        {(kind === 'students' || kind === 'student_attendance') && (
           <select
             value={classFilter}
             onChange={e => setClassFilter(e.target.value)}
@@ -526,13 +532,17 @@ export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
   const targetFields = useMemo(() => {
     if (targetEntity === 'students') {
       return [
+        { key: 'studentId', label: 'Student ID', required: false, hints: ['student id', 'studentid', 'id'] },
+        { key: 'admissionNo', label: 'Admission No', required: false, hints: ['admission', 'adm'] },
         { key: 'nameEn', label: 'Student Name (EN)', required: true, hints: ['name', 'student', 'student name'] },
         { key: 'nameBn', label: 'Student Name (BN)', required: false, hints: ['bangla', 'নাম'] },
         { key: 'className', label: 'Class', required: true, hints: ['class', 'grade', 'শ্রেণি'] },
         { key: 'sectionName', label: 'Section', required: false, hints: ['section', 'sec', 'শাখা'] },
         { key: 'rollNumber', label: 'Roll', required: true, hints: ['roll', 'রোল'] },
         { key: 'fatherName', label: 'Father Name', required: false, hints: ['father', 'পিতা'] },
+        { key: 'motherName', label: 'Mother Name', required: false, hints: ['mother', 'মাতা'] },
         { key: 'guardianPhone', label: 'Mobile', required: false, hints: ['phone', 'mobile', 'মোবাইল'] },
+        { key: 'photoRef', label: 'Photo File / URL', required: false, hints: ['photo', 'picture', 'image', 'ছবি'] },
       ];
     }
     if (targetEntity === 'staff') {
@@ -580,37 +590,48 @@ export const DocumentCenterModule: React.FC<DocumentCenterModuleProps> = ({
     if (targetEntity === 'students') {
       const records: StudentRecord[] = extracted.rows
         .filter(r => (mapping.nameEn ? r[mapping.nameEn] : ''))
-        .map((r, idx) => ({
-          id: `stu-imp-${Date.now()}-${idx}`,
-          studentId: `ID-${Date.now().toString().slice(-4)}-${idx + 1}`,
-          admissionNo: `ADM-${Date.now().toString().slice(-4)}-${idx + 1}`,
-          nameEn: r[mapping.nameEn] || 'Unnamed',
-          nameBn: (mapping.nameBn && r[mapping.nameBn]) || r[mapping.nameEn] || 'নামহীন',
-          fatherName: (mapping.fatherName && r[mapping.fatherName]) || '',
-          motherName: '',
-          guardianName: (mapping.fatherName && r[mapping.fatherName]) || '',
-          guardianPhone: (mapping.guardianPhone && r[mapping.guardianPhone]) || '',
-          guardianRelation: 'Father',
-          dob: '',
-          gender: 'Male',
-          presentAddress: '',
-          permanentAddress: '',
-          className: (mapping.className && r[mapping.className]) || 'Class 6',
-          sectionName: (mapping.sectionName && r[mapping.sectionName]) || 'A',
-          rollNumber: (mapping.rollNumber && r[mapping.rollNumber]) || String(idx + 1),
-          academicYear,
-          admissionDate: now.slice(0, 10),
-          status: 'Active',
-          createdAt: now,
-          updatedAt: now,
-        }));
+        .map((r, idx) => {
+          const photoVal = (mapping.photoRef && r[mapping.photoRef]?.trim()) || '';
+          const isDirectImg = photoVal.startsWith('data:image/') || /^https?:\/\//i.test(photoVal);
+          return {
+            id: `stu-imp-${Date.now()}-${idx}`,
+            studentId: (mapping.studentId && r[mapping.studentId]?.trim()) || `STU-${Date.now().toString().slice(-4)}-${idx + 1}`,
+            admissionNo: (mapping.admissionNo && r[mapping.admissionNo]?.trim()) || `ADM-${Date.now().toString().slice(-4)}-${idx + 1}`,
+            nameEn: r[mapping.nameEn] || 'Unnamed',
+            nameBn: (mapping.nameBn && r[mapping.nameBn]) || r[mapping.nameEn] || 'নামহীন',
+            fatherName: (mapping.fatherName && r[mapping.fatherName]) || '',
+            motherName: (mapping.motherName && r[mapping.motherName]) || '',
+            guardianName: (mapping.fatherName && r[mapping.fatherName]) || '',
+            guardianPhone: toAsciiDigits((mapping.guardianPhone && r[mapping.guardianPhone]) || ''),
+            guardianRelation: 'Father',
+            dob: '',
+            gender: 'Male',
+            presentAddress: '',
+            permanentAddress: '',
+            className: (mapping.className && r[mapping.className]) || 'Class 6',
+            sectionName: (mapping.sectionName && r[mapping.sectionName]) || 'A',
+            rollNumber: toAsciiDigits((mapping.rollNumber && r[mapping.rollNumber]) || String(idx + 1)),
+            academicYear,
+            admissionDate: now.slice(0, 10),
+            status: 'Active',
+            photoDataUrl: isDirectImg ? photoVal : undefined,
+            photoFileName: !isDirectImg && photoVal ? photoVal : undefined,
+            createdAt: now,
+            updatedAt: now,
+            qrToken: generateSecureQrToken(),
+            qrTokenVersion: 1,
+            qrTokenStatus: 'active',
+            qrTokenGeneratedAt: now,
+          };
+        });
       await erpDb.students.bulkPut(records);
+      void syncStudentsToServer(records);
       await recordErpAudit({
         actorUsername: currentUsername,
         actorRole: currentRole,
         action: 'import',
         module: 'document-center',
-        summary: `Imported ${records.length} students from ${extracted.fileName}`,
+        summary: `Imported ${records.length} students with QR tokens from ${extracted.fileName}`,
       });
       onChanged();
       onNotice(tr(lang, `${records.length} জন শিক্ষার্থী ইমপোর্ট সম্পন্ন।`, `Imported ${records.length} student records.`));

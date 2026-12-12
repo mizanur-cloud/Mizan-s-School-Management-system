@@ -131,7 +131,7 @@ export const ResultCardDesignerModule: React.FC<ResultCardDesignerModuleProps> =
     }
     if (el.kind === 'student_photo') {
       return res?.student.photoDataUrl ? (
-        <img src={res.student.photoDataUrl} alt="Student" className="w-full h-full object-cover border border-stone-300" />
+        <img src={res.student.photoDataUrl} alt="Student" className="w-full h-full object-cover object-top border border-stone-300" />
       ) : (
         <div className="w-full h-full border border-dashed border-stone-400 flex items-center justify-center text-[9px] text-stone-400">
           Photo
@@ -460,11 +460,21 @@ export const ResultCardDesignerModule: React.FC<ResultCardDesignerModuleProps> =
             className="relative bg-white text-stone-900 overflow-hidden"
             style={{
               width: activeTpl.pageSize === 'A4_LANDSCAPE' ? '820px' : '600px',
-              height: activeTpl.pageSize === 'A4_LANDSCAPE' ? '580px' : '848px',
+              height: activeTpl.pageSize === 'A4_LANDSCAPE' ? '580px' : activeTpl.pageSize === 'TWO_PAGE' ? '1100px' : '848px',
               backgroundColor: activeTpl.backgroundColor,
+              backgroundImage: activeTpl.backgroundDataUrl ? `url(${activeTpl.backgroundDataUrl})` : undefined,
+              backgroundSize: 'cover',
               border: activeTpl.borderStyle === 'none' ? 'none' : activeTpl.borderStyle === 'double' ? `6px double ${activeTpl.borderColor}` : `2px solid ${activeTpl.borderColor}`,
             }}
           >
+            {profile.watermarkDataUrl && (
+              <img
+                src={profile.watermarkDataUrl}
+                alt=""
+                className="absolute inset-0 m-auto w-64 h-64 object-contain pointer-events-none"
+                style={{ opacity: activeTpl.watermarkOpacity }}
+              />
+            )}
             {activeTpl.elements.filter(el => el.visible).map(el => (
               <div
                 key={el.id}

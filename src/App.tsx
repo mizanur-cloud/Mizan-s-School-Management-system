@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Lock, LogIn, ShieldAlert, X } from 'lucide-react';
 import { erpDb, initializeErpDatabase } from './db/erpDatabase';
 import { AppState, loadStoredData, saveStoredData } from './services/storage';
@@ -51,6 +51,7 @@ import {
   LearningIndicatorRecord,
   LeaveRequestRecord,
   NoticeRecord,
+  QrAttendanceLogRecord,
   SalaryRecord,
   ScholarshipRecord,
   SchoolProfile,
@@ -61,13 +62,22 @@ import {
   StudentRecord,
   TeacherAttendanceRecord,
 } from './erp/types';
+import {
+  syncAllLogsToDailyRegisters,
+  syncServerAttendanceToLocal,
+  syncStudentsToServer,
+} from './erp/services/qrAttendanceClient';
 
 // ERP Modules
 import { DashboardModule } from './erp/modules/DashboardModule';
 import { SchoolSettingsModule } from './erp/modules/SchoolSettingsModule';
 import { StudentManagementModule } from './erp/modules/StudentManagementModule';
 import { StaffManagementModule } from './erp/modules/StaffManagementModule';
-import { AttendanceModule } from './erp/modules/AttendanceModule';
+import {
+  AttendanceHubTab,
+  AttendanceModule,
+  ScannerEngineMode,
+} from './erp/modules/AttendanceModule';
 import { ExamManagementModule } from './erp/modules/ExamManagementModule';
 import { ResultsAndExcelWizardModule } from './erp/modules/ResultsAndExcelWizardModule';
 import { ResultCardDesignerModule } from './erp/modules/ResultCardDesignerModule';
@@ -154,6 +164,10 @@ export default function App() {
   const [smartInitialTab, setSmartInitialTab] = useState<WorkspaceTab | undefined>(
     initialRoute.tab
   );
+  const [attendanceInitialTab, setAttendanceInitialTab] = useState<AttendanceHubTab>('daily');
+  const [attendanceScannerMode, setAttendanceScannerMode] = useState<ScannerEngineMode>('qr');
+  const [attendanceNavNonce, setAttendanceNavNonce] = useState(0);
+  const lastSyncedRosterSigRef = useRef<string>('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -191,6 +205,7 @@ export default function App() {
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [staff, setStaff] = useState<StaffRecord[]>([]);
   const [studentAttendance, setStudentAttendance] = useState<StudentAttendanceRecord[]>([]);
+  const [qrAttendanceLogs, setQrAttendanceLogs] = useState<QrAttendanceLogRecord[]>([]);
   const [teacherAttendance, setTeacherAttendance] = useState<TeacherAttendanceRecord[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestRecord[]>([]);
   const [salaryRecords, setSalaryRecords] = useState<SalaryRecord[]>([]);
@@ -274,12 +289,15 @@ export default function App() {
   }, [toastMsg]);
 
   const reloadErpData = useCallback(async () => {
+    await syncAllLogsToDailyRegisters().catch(() => 0);
+
     const [
       prof,
       setDoc,
       studs,
       stf,
       sAtt,
+      qrAttLogs,
       tAtt,
       leaves,
       sals,
@@ -305,6 +323,7 @@ export default function App() {
       erpDb.students.toArray(),
       erpDb.staff.toArray(),
       erpDb.studentAttendance.toArray(),
+      erpDb.qrAttendanceLogs.toArray(),
       erpDb.teacherAttendance.toArray(),
       erpDb.leaveRequests.toArray(),
       erpDb.salaryRecords.toArray(),
@@ -331,6 +350,7 @@ export default function App() {
     setStudents(studs);
     setStaff(stf);
     setStudentAttendance(sAtt);
+    setQrAttendanceLogs(qrAttLogs);
     setTeacherAttendance(tAtt);
     setLeaveRequests(leaves);
     setSalaryRecords(sals);
@@ -358,6 +378,8 @@ export default function App() {
     (async () => {
       await initializeErpDatabase();
       if (!mounted) return;
+      await syncServerAttendanceToLocal().catch(() => false);
+      if (!mounted) return;
       await reloadErpData();
       if (mounted) setReady(true);
     })();
@@ -365,6 +387,35 @@ export default function App() {
       mounted = false;
     };
   }, [reloadErpData]);
+
+  // Keep Dashboard, Students & Attendance synchronized with server students + QR/OCR scans across devices
+  useEffect(() => {
+    if (!ready) return;
+    if (activeModule !== 'dashboard' && activeModule !== 'attendance' && activeModule !== 'students') {
+      return;
+    }
+    let active = true;
+    void syncServerAttendanceToLocal()
+      .then(changed => {
+        if (active && changed) {
+          void reloadErpData();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [ready, activeModule, firebaseUser?.uid, reloadErpData]);
+
+  // Automatically push local student roster to server when authenticated so other devices (e.g. Mobile) get it
+  useEffect(() => {
+    if (!ready || !authReady || !firebaseUser?.uid || students.length === 0) return;
+    const latestUpdate = students.reduce((max, s) => (s.updatedAt > max ? s.updatedAt : max), '');
+    const sig = `${firebaseUser.uid}::${students.length}::${latestUpdate}`;
+    if (lastSyncedRosterSigRef.current === sig) return;
+    lastSyncedRosterSigRef.current = sig;
+    void syncStudentsToServer(students);
+  }, [ready, authReady, firebaseUser?.uid, students]);
 
   const lang: ErpLanguage = settings?.language || 'bn';
   const academicYear = settings?.academicYear || '2026-2027';
@@ -388,6 +439,26 @@ export default function App() {
     if (mod === 'class-routine') {
       setSmartInitialTab('classes');
       setActiveModule('smart-management');
+      return;
+    }
+    if (mod === 'qr-scanner') {
+      setAttendanceInitialTab('scanner');
+      setAttendanceScannerMode('qr');
+      setAttendanceNavNonce(n => n + 1);
+      setActiveModule('attendance');
+      return;
+    }
+    if (mod === 'ocr-scanner') {
+      setAttendanceInitialTab('scanner');
+      setAttendanceScannerMode('ocr');
+      setAttendanceNavNonce(n => n + 1);
+      setActiveModule('attendance');
+      return;
+    }
+    if (mod === 'attendance') {
+      setAttendanceInitialTab('daily');
+      setAttendanceNavNonce(n => n + 1);
+      setActiveModule('attendance');
       return;
     }
     if (mod === 'smart-management') {
@@ -631,6 +702,7 @@ export default function App() {
                 students={students}
                 staff={staff}
                 attendance={studentAttendance}
+                qrLogs={qrAttendanceLogs}
                 feePayments={feePayments}
                 exams={exams}
                 notices={notices}
@@ -650,6 +722,7 @@ export default function App() {
                 currentUser={currentUser}
                 onChanged={reloadErpData}
                 onNotice={showNotice}
+                onOpenSmartQrScanner={() => handleNavigateModule('qr-scanner')}
               />
             )}
 
@@ -669,13 +742,21 @@ export default function App() {
             {activeModule === 'attendance' && (
               <AttendanceModule
                 lang={lang}
+                profile={profile}
                 students={students}
                 staff={staff}
                 classes={routineState.classes}
+                periodTimings={routineState.settings.periodTimings}
                 studentAttendance={studentAttendance}
+                qrLogs={qrAttendanceLogs}
                 teacherAttendance={teacherAttendance}
                 academicYear={academicYear}
                 currentUser={currentUser}
+                cloudCanEdit={cloudCanEdit}
+                initialTab={attendanceInitialTab}
+                initialScannerMode={attendanceScannerMode}
+                navigationNonce={attendanceNavNonce}
+                onOpenCloudLogin={() => setCloudLoginOpen(true)}
                 onChanged={reloadErpData}
                 onNotice={showNotice}
               />

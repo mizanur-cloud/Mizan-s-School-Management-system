@@ -72,7 +72,7 @@ export async function recordErpAudit(params: {
 
 export const ROLE_PERMISSIONS: Record<ErpUserRole, ErpModuleId[]> = {
   admin: [
-    'dashboard', 'smart-management', 'students', 'staff', 'attendance',
+    'dashboard', 'smart-management', 'students', 'staff', 'attendance', 'qr-scanner', 'ocr-scanner',
     'exams', 'results', 'result-designer', 'class-routine', 'live-routine',
     'exam-routine', 'seat-plan', 'admit-card', 'id-card', 'fees',
     'certificates', 'homework', 'learning-tracker', 'admission-register',
@@ -80,7 +80,7 @@ export const ROLE_PERMISSIONS: Record<ErpUserRole, ErpModuleId[]> = {
     'control-panel', 'security-audit', 'settings', 'backup',
   ],
   teacher: [
-    'dashboard', 'smart-management', 'students', 'attendance', 'exams',
+    'dashboard', 'smart-management', 'students', 'attendance', 'qr-scanner', 'ocr-scanner', 'exams',
     'results', 'class-routine', 'live-routine', 'exam-routine', 'homework',
     'learning-tracker', 'notices', 'reports',
   ],

@@ -10,6 +10,8 @@ export type ErpModuleId =
   | 'students'
   | 'staff'
   | 'attendance'
+  | 'qr-scanner'
+  | 'ocr-scanner'
   | 'exams'
   | 'results'
   | 'result-designer'
@@ -106,6 +108,7 @@ export interface StudentRecord {
   admissionDate: string;
   previousSchool?: string;
   photoDataUrl?: string;
+  photoFileName?: string;
   guardianPhotoDataUrl?: string;
   status: StudentStatus;
   registrationNo?: string;
@@ -115,6 +118,11 @@ export interface StudentRecord {
   version?: 'Bangla' | 'English Version';
   group?: 'General' | 'Science' | 'Business Studies' | 'Humanities';
   academicHistory?: AcademicHistoryItem[];
+  qrToken?: string;
+  qrTokenVersion?: number;
+  qrTokenStatus?: 'active' | 'revoked';
+  qrTokenGeneratedAt?: string;
+  qrTokenRevokedAt?: string;
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
@@ -161,6 +169,144 @@ export interface TeacherAttendanceRecord {
   records: Record<string, AttendanceStatus>; // staff.id -> status
   markedBy: string;
   updatedAt: string;
+}
+
+export type QrAttendanceSessionType =
+  | 'Morning Assembly'
+  | 'Daily Roll Call'
+  | 'Period-wise Class'
+  | 'Afternoon Session';
+
+export type QrAttendanceMode = 'daily' | 'period_wise';
+export type DuplicateScanBehavior = 'reject' | 'info_only';
+
+export type OcrEnginePreference = 'hybrid' | 'gemini_vision' | 'tesseract_local';
+
+export interface QrAttendanceSettings {
+  id: 'primary';
+  openingTime: string; // HH:mm e.g. '07:30'
+  lateCutoffTime: string; // HH:mm e.g. '08:15'
+  closingTime: string; // HH:mm e.g. '16:30'
+  enforceTimeWindow: boolean;
+  duplicateScanBehavior: DuplicateScanBehavior;
+  attendanceMode: QrAttendanceMode;
+  scannerAllowedRoles: ErpUserRole[];
+  qrRegenAllowedRoles: ErpUserRole[];
+  correctionAllowedRoles: ErpUserRole[];
+  ocrConfidenceThreshold?: number; // 50-98, default 75
+  ocrCooldownMs?: number; // 1000-15000, default 3000
+  ocrRequireConfirmation?: boolean;
+  ocrEnginePreference?: OcrEnginePreference;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface QrAttendanceSessionRecord {
+  id: string; // sessionKey
+  sessionKey: string;
+  date: string;
+  academicYear: string;
+  className: string;
+  sectionName: string;
+  sessionType: QrAttendanceSessionType;
+  periodIndex?: number;
+  status: 'open' | 'closed';
+  openedBy: string;
+  openedAt: string;
+  closedBy?: string;
+  closedAt?: string;
+}
+
+export interface QrAttendanceLogRecord {
+  id: string;
+  sessionKey: string;
+  date: string;
+  academicYear: string;
+  className: string;
+  sectionName: string;
+  sessionType: QrAttendanceSessionType;
+  periodIndex?: number;
+  studentDbId: string;
+  studentId: string;
+  rollNumber: string;
+  studentNameEn: string;
+  studentNameBn: string;
+  photoDataUrl?: string;
+  status: AttendanceStatus;
+  scanTime: string; // HH:mm:ss Asia/Dhaka
+  scannedAtIso: string;
+  tokenVersion: number;
+  operatorUsername: string;
+  operatorRole: ErpUserRole;
+  deviceInfo: string;
+  syncStatus: 'synced' | 'pending' | 'failed';
+  captureMethod?: 'qr' | 'ocr' | 'manual';
+  ocrConfidence?: number;
+  ocrEngine?: 'gemini_vision' | 'tesseract_local' | 'hybrid' | 'manual';
+  correctionReason?: string;
+  correctedBy?: string;
+  correctedAt?: string;
+}
+
+export interface OcrOfflineQueueItem {
+  id: string;
+  recognizedStudentId: string;
+  confidence: number;
+  ocrEngine: 'gemini_vision' | 'tesseract_local' | 'hybrid' | 'manual';
+  sessionKey: string;
+  date: string;
+  academicYear: string;
+  className: string;
+  sectionName: string;
+  sessionType: QrAttendanceSessionType;
+  periodIndex?: number;
+  scannedAtIso: string;
+  scanTimeLocal: string;
+  deviceId: string;
+  operatorUsername: string;
+  operatorRole: ErpUserRole;
+  status: 'pending' | 'synced' | 'conflict' | 'failed';
+  errorMessage?: string;
+  retryCount: number;
+  createdAt: string;
+}
+
+export interface StudentLeaveRecord {
+  id: string;
+  studentDbId: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  sectionName: string;
+  leaveType: 'Medical' | 'Personal' | 'Family' | 'Other';
+  startDate: string;
+  endDate: string;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  approvedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QrOfflineQueueItem {
+  id: string;
+  rawPayload: string;
+  sessionKey: string;
+  date: string;
+  academicYear: string;
+  className: string;
+  sectionName: string;
+  sessionType: QrAttendanceSessionType;
+  periodIndex?: number;
+  scannedAtIso: string;
+  scanTimeLocal: string;
+  deviceId: string;
+  operatorUsername: string;
+  operatorRole: ErpUserRole;
+  status: 'pending' | 'synced' | 'conflict' | 'failed';
+  errorMessage?: string;
+  retryCount: number;
+  createdAt: string;
 }
 
 export interface LeaveRequestRecord {

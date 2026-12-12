@@ -3,109 +3,132 @@ import { recordErpAudit } from '../erp/security';
 import {
   AttendanceStatus,
   ErpUserRole,
+  QrAttendanceLogRecord,
   StudentAttendanceRecord,
   StudentRecord,
 } from '../erp/types';
+import {
+  buildOpaqueQrPayload,
+  buildSessionKey,
+  extractOpaqueQrToken,
+  generateSecureQrToken,
+  getBangladeshDateTime,
+} from './qrTokenGenerator';
 
 /**
- * Compact, high-contrast scannable QR payload for a student.
- * Uses the student's internal ID so low-density QR modules scan fast in any light.
+ * Generates an opaque, non-guessable QR payload (`idsc2:<random-token>`).
+ * Zero sensitive student PII or sequential IDs are embedded in the QR code.
  */
-export function buildStudentQrPayload(student: Pick<StudentRecord, 'id'>): string {
-  return `idsc-stu:${student.id}`;
+export function buildStudentQrPayload(
+  student: Pick<StudentRecord, 'qrToken'> & { qrToken?: string }
+): string {
+  if (!student.qrToken || !student.qrToken.trim()) return '';
+  return buildOpaqueQrPayload(student.qrToken.trim());
 }
 
 /**
- * Resolves any scanned QR payload (compact idsc-stu token, ID card pipe string,
- * JSON object, URL query parameter, studentId, or admissionNo) to a StudentRecord.
+ * Auto-provisions a cryptographic QR token for a single student if missing and persists it.
+ */
+export async function ensureStudentQrToken(student: StudentRecord): Promise<StudentRecord> {
+  if (student.qrToken && student.qrToken.trim().length >= 16) {
+    return student;
+  }
+  const now = new Date().toISOString();
+  const updated: StudentRecord = {
+    ...student,
+    qrToken: generateSecureQrToken(),
+    qrTokenVersion: student.qrTokenVersion || 1,
+    qrTokenStatus: 'active',
+    qrTokenGeneratedAt: now,
+    updatedAt: now,
+  };
+  await erpDb.students.put(updated);
+  return updated;
+}
+
+/**
+ * Batch-provisions cryptographic QR tokens for any students missing a token.
+ */
+export async function ensureStudentsHaveQrTokens(
+  students: StudentRecord[]
+): Promise<StudentRecord[]> {
+  const now = new Date().toISOString();
+  const toUpdate: StudentRecord[] = [];
+  const nextList = students.map(s => {
+    if (s.qrToken && s.qrToken.trim().length >= 16) return s;
+    const upgraded: StudentRecord = {
+      ...s,
+      qrToken: generateSecureQrToken(),
+      qrTokenVersion: s.qrTokenVersion || 1,
+      qrTokenStatus: 'active',
+      qrTokenGeneratedAt: now,
+      updatedAt: now,
+    };
+    toUpdate.push(upgraded);
+    return upgraded;
+  });
+
+  if (toUpdate.length > 0) {
+    await erpDb.students.bulkPut(toUpdate);
+  }
+  return nextList;
+}
+
+export type QrLookupStatus = 'ok' | 'revoked' | 'invalid';
+
+/**
+ * Resolves ONLY cryptographically issued opaque `idsc2:<token>` QR codes.
+ * Plaintext/spoofed student IDs or legacy PII payloads are rejected.
  */
 export function resolveStudentFromQrPayload(
   rawPayload: string,
   students: StudentRecord[]
+): { student: StudentRecord | null; status: QrLookupStatus } {
+  const token = extractOpaqueQrToken(rawPayload);
+  if (!token || students.length === 0) {
+    return { student: null, status: 'invalid' };
+  }
+
+  const matched = students.find(s => s.qrToken === token);
+  if (!matched) {
+    return { student: null, status: 'invalid' };
+  }
+  if (matched.qrTokenStatus === 'revoked') {
+    return { student: matched, status: 'revoked' };
+  }
+  return { student: matched, status: 'ok' };
+}
+
+/**
+ * Explicit manual lookup helper for authorized staff operators entering
+ * Student ID, Admission No, or Roll Number manually when camera scanning is unavailable.
+ */
+export function resolveStudentByManualLookup(
+  query: string,
+  students: StudentRecord[],
+  classFilter?: string,
+  sectionFilter?: string
 ): StudentRecord | null {
-  const trimmed = rawPayload.trim();
-  if (!trimmed || students.length === 0) return null;
+  const clean = query.trim().toLowerCase();
+  if (!clean) return null;
 
-  const candidates: string[] = [];
-  const pushCandidate = (value?: string | null) => {
-    const clean = (value || '').trim();
-    if (clean && !candidates.includes(clean)) {
-      candidates.push(clean);
-    }
-  };
+  const byStudentId = students.find(s => s.studentId.trim().toLowerCase() === clean);
+  if (byStudentId) return byStudentId;
 
-  // 1. JSON payload support
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      if (typeof parsed.id === 'string') pushCandidate(parsed.id);
-      if (typeof parsed.studentId === 'string') pushCandidate(parsed.studentId);
-      if (typeof parsed.admissionNo === 'string') pushCandidate(parsed.admissionNo);
-    } catch {
-      // Ignore malformed JSON
-    }
-  }
+  const byAdmissionNo = students.find(s => s.admissionNo.trim().toLowerCase() === clean);
+  if (byAdmissionNo) return byAdmissionNo;
 
-  // 2. URL query parameter support
-  try {
-    const normalized =
-      trimmed.startsWith('http://') || trimmed.startsWith('https://')
-        ? trimmed
-        : trimmed.startsWith('/') || trimmed.startsWith('?')
-        ? `https://local.app${trimmed.startsWith('?') ? '/' : ''}${trimmed}`
-        : null;
-    if (normalized) {
-      const parsed = new URL(normalized);
-      pushCandidate(parsed.searchParams.get('id'));
-      pushCandidate(parsed.searchParams.get('studentId'));
-      pushCandidate(parsed.searchParams.get('admissionNo'));
-    }
-  } catch {
-    // Ignore non-URL strings
-  }
-
-  // 3. Custom scheme: idsc-stu:<id> / idsc-student:<id> / student:<id>
-  const schemeMatch = trimmed.match(/^(?:idsc-stu|idsc-student|student|idsc:\/\/student\/)[:/]?(.+)$/i);
-  if (schemeMatch?.[1]) {
-    try {
-      pushCandidate(decodeURIComponent(schemeMatch[1]));
-    } catch {
-      pushCandidate(schemeMatch[1]);
-    }
-  }
-
-  // 4. Pipe-delimited ID Card format: `${schoolName}|${studentId}|${name}|${phone}`
-  if (trimmed.includes('|')) {
-    const parts = trimmed
-      .split('|')
-      .map(p => p.trim())
-      .filter(Boolean);
-    for (const part of parts) {
-      pushCandidate(part);
-    }
-  }
-
-  // 5. Raw fallback (e.g. STU-123456 or ADM-2026-1001)
-  pushCandidate(trimmed);
-
-  for (const candidate of candidates) {
-    const lower = candidate.toLowerCase();
-
-    const byInternalId = students.find(s => s.id === candidate || s.id.toLowerCase() === lower);
-    if (byInternalId) return byInternalId;
-
-    const byStudentId = students.find(
-      s => s.studentId.trim().toLowerCase() === lower
+  if (classFilter && sectionFilter) {
+    const byRollInSection = students.find(
+      s =>
+        s.className === classFilter &&
+        s.sectionName === sectionFilter &&
+        s.rollNumber.trim().toLowerCase() === clean
     );
-    if (byStudentId) return byStudentId;
-
-    const byAdmissionNo = students.find(
-      s => s.admissionNo.trim().toLowerCase() === lower
-    );
-    if (byAdmissionNo) return byAdmissionNo;
+    if (byRollInSection) return byRollInSection;
   }
 
-  return null;
+  return students.find(s => s.id.toLowerCase() === clean) || null;
 }
 
 export interface MarkStudentQrAttendanceParams {
@@ -126,8 +149,7 @@ export interface MarkStudentQrAttendanceResult {
 
 /**
  * Atomically records a single student's QR attendance into IndexedDB (`erpDb.studentAttendance`)
- * grouped under `${date}__${student.className}__${student.sectionName}`, preserving existing
- * marks for sibling students in that class/section.
+ * grouped under `${date}__${student.className}__${student.sectionName}`, preserving sibling marks.
  */
 export async function markStudentAttendanceByQr({
   student,
@@ -154,6 +176,8 @@ export async function markStudentAttendanceByQr({
     [student.id]: status,
   };
 
+  const nowIso = new Date().toISOString();
+  const dhaka = getBangladeshDateTime(new Date());
   const doc: StudentAttendanceRecord = {
     id: recordId,
     date,
@@ -162,10 +186,49 @@ export async function markStudentAttendanceByQr({
     academicYear: student.academicYear || academicYear,
     records: nextRecords,
     markedBy: actor.username,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   };
 
   await erpDb.studentAttendance.put(doc);
+
+  const sessionKey = buildSessionKey({
+    date,
+    academicYear: student.academicYear || academicYear,
+    className: student.className,
+    sectionName: student.sectionName,
+    sessionType: 'Morning Assembly',
+  });
+  const existingLog = await erpDb.qrAttendanceLogs
+    .where('[sessionKey+studentDbId]')
+    .equals([sessionKey, student.id])
+    .first();
+
+  const logEntry: QrAttendanceLogRecord = {
+    id: existingLog?.id || `qrl-modal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    sessionKey,
+    date,
+    academicYear: student.academicYear || academicYear,
+    className: student.className,
+    sectionName: student.sectionName,
+    sessionType: 'Morning Assembly',
+    studentDbId: student.id,
+    studentId: student.studentId,
+    rollNumber: student.rollNumber,
+    studentNameEn: student.nameEn,
+    studentNameBn: student.nameBn,
+    photoDataUrl: student.photoDataUrl,
+    status,
+    scanTime: existingLog?.scanTime || dhaka.timeWithSeconds,
+    scannedAtIso: existingLog?.scannedAtIso || nowIso,
+    tokenVersion: student.qrTokenVersion || 1,
+    operatorUsername: actor.username,
+    operatorRole: actor.role,
+    deviceInfo: 'Quick QR Modal',
+    syncStatus: 'pending',
+    captureMethod: 'qr',
+  };
+  await erpDb.qrAttendanceLogs.put(logEntry);
+
   await recordErpAudit({
     actorUsername: actor.username,
     actorRole: actor.role,

@@ -18,19 +18,24 @@ import {
   MapPin,
   Phone,
   Radio,
+  ScanLine,
+  ScanText,
   ShieldCheck,
   Sparkles,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { formatNum, tr } from '../i18n';
+import { getBangladeshDateTime } from '../../utils/qrTokenGenerator';
 import {
+  AttendanceStatus,
   ErpGlobalSettings,
   ErpLanguage,
   ErpModuleId,
   ExamRecord,
   FeePaymentRecord,
   NoticeRecord,
+  QrAttendanceLogRecord,
   SchoolProfile,
   StaffRecord,
   StudentAttendanceRecord,
@@ -49,6 +54,7 @@ interface DashboardModuleProps {
   students: StudentRecord[];
   staff: StaffRecord[];
   attendance: StudentAttendanceRecord[];
+  qrLogs?: QrAttendanceLogRecord[];
   feePayments: FeePaymentRecord[];
   exams: ExamRecord[];
   notices: NoticeRecord[];
@@ -64,6 +70,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   students,
   staff,
   attendance,
+  qrLogs = [],
   feePayments,
   exams,
   notices,
@@ -72,7 +79,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   onLaunchSmartManagement,
 }) => {
   const { isMobileView } = useViewMode();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getBangladeshDateTime().dateIso;
   const currentMonth = today.slice(0, 7);
 
   const activeStudents = useMemo(
@@ -86,18 +93,126 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   );
 
   const todayAttendanceStats = useMemo(() => {
-    const todaysRecords = attendance.filter(a => a.date === today);
-    let present = 0;
-    let total = 0;
-    todaysRecords.forEach(rec => {
-      Object.values(rec.records).forEach(st => {
-        total++;
-        if (st === 'Present' || st === 'Late') present++;
-      });
+    const statusByStudentId = new Map<string, AttendanceStatus>();
+    const studentByNormSid = new Map<string, StudentRecord>();
+    const studentByDbId = new Map<string, StudentRecord>();
+
+    activeStudents.forEach(s => {
+      studentByDbId.set(s.id, s);
+      const norm = s.studentId.trim().toLowerCase();
+      if (norm) studentByNormSid.set(norm, s);
     });
-    const pct = total > 0 ? Math.round((present / total) * 100) : 0;
-    return { present, total, pct };
-  }, [attendance, today]);
+
+    // 1. Daily register entries for today (Bangladesh local date)
+    attendance
+      .filter(a => a.date === today)
+      .forEach(rec => {
+        Object.entries(rec.records || {}).forEach(([sid, st]) => {
+          if (st) statusByStudentId.set(sid, st);
+        });
+      });
+
+    // 2. Merge live QR / OCR logs for today (most recent scan wins)
+    const todayLogs = qrLogs
+      .filter(l => l.date === today)
+      .sort((a, b) => a.scannedAtIso.localeCompare(b.scannedAtIso));
+
+    for (const log of todayLogs) {
+      const matched =
+        studentByDbId.get(log.studentDbId) ||
+        (log.studentId ? studentByNormSid.get(log.studentId.trim().toLowerCase()) : undefined);
+      const key = matched?.id || log.studentDbId;
+      statusByStudentId.set(key, log.status);
+    }
+
+    let present = 0;
+    let late = 0;
+    let absent = 0;
+    let leave = 0;
+
+    statusByStudentId.forEach(st => {
+      if (st === 'Present') present++;
+      else if (st === 'Late') late++;
+      else if (st === 'Absent') absent++;
+      else if (st === 'Leave') leave++;
+    });
+
+    const marked = present + late + absent + leave;
+    const totalUniverse = activeStudents.length > 0 ? activeStudents.length : marked;
+    const unmarked = Math.max(0, activeStudents.length - marked);
+    const attended = present + late;
+    const pct = totalUniverse > 0 ? Math.round((attended / totalUniverse) * 100) : 0;
+
+    // Class-wise breakdown
+    const classMap = new Map<
+      string,
+      { className: string; total: number; present: number; late: number; absent: number; leave: number }
+    >();
+
+    const countedIds = new Set<string>();
+    activeStudents.forEach(s => {
+      countedIds.add(s.id);
+      const bucket = classMap.get(s.className) || {
+        className: s.className,
+        total: 0,
+        present: 0,
+        late: 0,
+        absent: 0,
+        leave: 0,
+      };
+      bucket.total++;
+      const st = statusByStudentId.get(s.id);
+      if (st === 'Present') bucket.present++;
+      else if (st === 'Late') bucket.late++;
+      else if (st === 'Absent') bucket.absent++;
+      else if (st === 'Leave') bucket.leave++;
+      classMap.set(s.className, bucket);
+    });
+
+    todayLogs.forEach(log => {
+      const matched =
+        studentByDbId.get(log.studentDbId) ||
+        (log.studentId ? studentByNormSid.get(log.studentId.trim().toLowerCase()) : undefined);
+      const key = matched?.id || log.studentDbId;
+      if (countedIds.has(key)) return;
+      countedIds.add(key);
+      const bucket = classMap.get(log.className) || {
+        className: log.className,
+        total: 0,
+        present: 0,
+        late: 0,
+        absent: 0,
+        leave: 0,
+      };
+      bucket.total++;
+      const st = statusByStudentId.get(key) || log.status;
+      if (st === 'Present') bucket.present++;
+      else if (st === 'Late') bucket.late++;
+      else if (st === 'Absent') bucket.absent++;
+      else if (st === 'Leave') bucket.leave++;
+      classMap.set(log.className, bucket);
+    });
+
+    const classBreakdown = Array.from(classMap.values()).filter(
+      b => b.total > 0 || b.present + b.late + b.absent + b.leave > 0
+    );
+
+    const recentScans = [...todayLogs].reverse().slice(0, 6);
+
+    return {
+      present,
+      late,
+      absent,
+      leave,
+      attended,
+      marked,
+      unmarked,
+      total: totalUniverse,
+      pct,
+      classBreakdown,
+      recentScans,
+    };
+  }, [attendance, qrLogs, activeStudents, today]);
 
   const monthlyCollection = useMemo(() => {
     return feePayments
@@ -328,11 +443,11 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
             {formatNum(todayAttendanceStats.pct, lang)}%
           </div>
           <div className="mt-1 text-xs text-stone-500 dark:text-slate-400">
-            {todayAttendanceStats.total > 0
+            {todayAttendanceStats.marked > 0
               ? tr(
                   lang,
-                  `${formatNum(todayAttendanceStats.present, lang)} / ${formatNum(todayAttendanceStats.total, lang)} উপস্থিত`,
-                  `${todayAttendanceStats.present} / ${todayAttendanceStats.total} present`
+                  `${formatNum(todayAttendanceStats.attended, lang)} / ${formatNum(todayAttendanceStats.total, lang)} উপস্থিত (${formatNum(todayAttendanceStats.marked, lang)} চিহ্নিত)`,
+                  `${todayAttendanceStats.attended} / ${todayAttendanceStats.total} present (${todayAttendanceStats.marked} marked)`
                 )
               : tr(lang, 'আজকের হাজিরা এখনও নেওয়া হয়নি', 'Not marked yet today')}
           </div>
@@ -355,6 +470,174 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Live Today Attendance & Smart Scanner Feed */}
+      <section className="rounded-2xl border border-stone-200/90 dark:border-emerald-500/15 bg-white/86 dark:bg-[#0c1420]/84 backdrop-blur-md p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm sm:text-base font-bold text-stone-900 dark:text-white flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-[#145343] dark:text-emerald-400" />
+              <span>{tr(lang, 'আজকের উপস্থিতি ও লাইভ স্ক্যান সারসংক্ষেপ', "Today's Live Attendance & Scan Feed")}</span>
+              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-slate-300">
+                {today}
+              </span>
+            </h3>
+            <p className="text-xs text-stone-500 dark:text-slate-400">
+              {tr(
+                lang,
+                'QR ও ID ক্যামেরা স্ক্যানার থেকে প্রাপ্ত উপস্থিতি সরাসরি এখানে এবং হাজিরা মডিউলে সিঙ্ক হয়',
+                'Live sync from Smart QR, Smart ID Camera & Manual Attendance registers'
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigateModule('ocr-scanner')}
+              className="px-3 py-1.5 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white font-semibold flex items-center gap-1.5"
+            >
+              <ScanText className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'ID ক্যামেরা স্ক্যান', 'ID Camera')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('qr-scanner')}
+              className="px-3 py-1.5 rounded-lg border border-emerald-700 text-emerald-800 dark:text-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-semibold flex items-center gap-1.5"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'QR স্ক্যানার', 'QR Scanner')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('attendance')}
+              className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 font-semibold flex items-center gap-1"
+            >
+              <span>{tr(lang, 'পূর্ণ হাজিরা পাতা', 'Open Attendance')}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* 5 Status Summary Pills */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+          {[
+            { label: tr(lang, 'উপস্থিত (Present)', 'Present'), val: todayAttendanceStats.present, cls: 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-300' },
+            { label: tr(lang, 'বিলম্ব (Late)', 'Late'), val: todayAttendanceStats.late, cls: 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300' },
+            { label: tr(lang, 'অনুপস্থিত (Absent)', 'Absent'), val: todayAttendanceStats.absent, cls: 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/35 text-rose-800 dark:text-rose-300' },
+            { label: tr(lang, 'ছুটি (Leave)', 'Leave'), val: todayAttendanceStats.leave, cls: 'border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/35 text-sky-800 dark:text-sky-300' },
+            { label: tr(lang, 'অচিহ্নিত (Pending)', 'Pending'), val: todayAttendanceStats.unmarked, cls: 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-slate-300' },
+          ].map(card => (
+            <button
+              key={card.label}
+              type="button"
+              onClick={() => onNavigateModule('attendance')}
+              className={`text-left rounded-xl border px-3 py-2.5 transition hover:opacity-90 ${card.cls}`}
+            >
+              <div className="text-[11px] font-medium opacity-85">{card.label}</div>
+              <div className="text-xl font-bold font-mono tabular-nums mt-0.5">
+                {formatNum(card.val, lang)}
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
+          {/* Class-wise Today's Progress */}
+          <div className="lg:col-span-6 space-y-2">
+            <div className="text-xs font-bold text-stone-700 dark:text-slate-200">
+              {tr(lang, 'শ্রেণিভিত্তিক আজকের উপস্থিতি', "Class-wise Today's Breakdown")}
+            </div>
+            {todayAttendanceStats.classBreakdown.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500">
+                {tr(lang, 'কোনো সক্রিয় শ্রেণি পাওয়া যায়নি।', 'No active classes found.')}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                {todayAttendanceStats.classBreakdown.map(cls => {
+                  const att = cls.present + cls.late;
+                  const pct = cls.total > 0 ? Math.round((att / cls.total) * 100) : 0;
+                  return (
+                    <button
+                      key={cls.className}
+                      type="button"
+                      onClick={() => onNavigateModule('attendance')}
+                      className="w-full text-left rounded-lg border border-stone-200 dark:border-slate-800 bg-stone-50/60 dark:bg-slate-900/50 hover:border-[#145343]/50 px-3 py-2 text-xs space-y-1 transition"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-stone-800 dark:text-slate-100">
+                          {cls.className}
+                        </span>
+                        <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-slate-300">
+                          <strong className="text-emerald-700 dark:text-emerald-400">{formatNum(att, lang)}</strong> / {formatNum(cls.total, lang)} ({formatNum(pct, lang)}%)
+                          {cls.absent > 0 ? ` · ${formatNum(cls.absent, lang)}A` : ''}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Recent Live Scans */}
+          <div className="lg:col-span-6 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-stone-700 dark:text-slate-200">
+                {tr(lang, 'সাম্প্রতিক লাইভ স্ক্যান (QR / OCR)', 'Recent Live Scans (QR / OCR)')}
+              </span>
+              <span className="text-[11px] text-stone-500 font-mono tabular-nums">
+                {formatNum(todayAttendanceStats.recentScans.length, lang)} {tr(lang, 'টি', 'shown')}
+              </span>
+            </div>
+
+            {todayAttendanceStats.recentScans.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400">
+                {tr(
+                  lang,
+                  'আজ এখনো কোনো QR বা ID ক্যামেরা স্ক্যান হয়নি। স্ক্যান করলে সাথে সাথে এখানে দেখা যাবে।',
+                  'No QR or ID Camera scans recorded today yet. Scans appear here live.'
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-stone-100 dark:divide-slate-800 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 max-h-56 overflow-y-auto">
+                {todayAttendanceStats.recentScans.map(log => {
+                  const method = log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual';
+                  const pillCls =
+                    log.status === 'Present'
+                      ? 'bg-emerald-600 text-white'
+                      : log.status === 'Late'
+                      ? 'bg-amber-500 text-slate-950'
+                      : log.status === 'Absent'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-sky-600 text-white';
+                  return (
+                    <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-stone-900 dark:text-white truncate">
+                          {lang === 'bn' ? log.studentNameBn || log.studentNameEn : log.studentNameEn}
+                        </div>
+                        <div className="text-[11px] text-stone-500 dark:text-slate-400 font-mono tabular-nums">
+                          {log.studentId} · {log.className} ({log.sectionName}) · {log.scanTime} · {method}
+                        </div>
+                      </div>
+                      <span className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${pillCls}`}>
+                        {log.status}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Embedded Live Routine Dashboard */}
       <section className="space-y-3">
@@ -451,6 +734,22 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
               {tr(lang, 'দ্রুত সেবা (Quick Portal)', 'Quick Operations')}
             </h3>
             <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => onNavigateModule('qr-scanner')}
+                className="p-2.5 rounded-lg border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
+              >
+                <ScanLine className="w-4 h-4 shrink-0" />
+                <span className="truncate">{tr(lang, 'স্মার্ট QR স্ক্যানার', 'Smart QR Scanner')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateModule('ocr-scanner')}
+                className="p-2.5 rounded-lg border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
+              >
+                <ScanText className="w-4 h-4 shrink-0" />
+                <span className="truncate">{tr(lang, 'স্মার্ট ID ক্যামেরা', 'Smart ID Camera')}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigateModule('attendance')}

@@ -8,6 +8,7 @@ import {
   recordErpAudit,
   verifyPasswordPbkdf2,
 } from '../security';
+import { syncOperatorsToServer } from '../services/qrAttendanceClient';
 import { ErpLanguage, ErpUserAccount, ErpUserRole } from '../types';
 
 interface ErpAuthModalProps {
@@ -58,6 +59,7 @@ export const ErpAuthModal: React.FC<ErpAuthModalProps> = ({
         lastLoginAt: new Date().toISOString(),
       };
       await erpDb.erpUsers.put(newAdmin);
+      void syncOperatorsToServer();
       await recordErpAudit({
         actorUsername: newAdmin.username,
         actorRole: 'admin',

@@ -75,6 +75,7 @@ export const CertificateModule: React.FC<CertificateModuleProps> = ({
   const [customTitle, setCustomTitle] = useState('MERIT & APPRECIATION CERTIFICATE');
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_CERT_BODIES.Testimonial);
   const [issueDate, setIssueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [includePhoto, setIncludePhoto] = useState(true);
 
   const certRef = useRef<HTMLDivElement>(null);
   const activeStudent = students.find(s => s.id === studentId) || students[0];
@@ -233,6 +234,15 @@ export const CertificateModule: React.FC<CertificateModuleProps> = ({
               className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
           </div>
+          <label className="flex items-center gap-2 text-xs text-stone-700 dark:text-slate-300 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={includePhoto}
+              onChange={e => setIncludePhoto(e.target.checked)}
+              className="rounded text-emerald-700"
+            />
+            {tr(lang, 'সনদে শিক্ষার্থীর ছবি প্রদর্শন করুন', 'Show Student Photograph on Certificate')}
+          </label>
         </div>
 
         {/* Certificate Preview */}
@@ -257,9 +267,18 @@ export const CertificateModule: React.FC<CertificateModuleProps> = ({
                   <p className="text-xs text-slate-600">{profile.nameBn} · {profile.addressEn}</p>
                   {profile.eiin && <p className="text-[11px] text-slate-500 font-mono">EIIN: {profile.eiin}</p>}
                 </div>
-                <div className="text-right text-xs font-mono text-slate-600">
-                  <div>No: {certNo}</div>
-                  <div>Date: {issueDate}</div>
+                <div className="flex items-center gap-3">
+                  <div className="text-right text-xs font-mono text-slate-600">
+                    <div>No: {certNo}</div>
+                    <div>Date: {issueDate}</div>
+                  </div>
+                  {includePhoto && activeStudent?.photoDataUrl && (
+                    <img
+                      src={activeStudent.photoDataUrl}
+                      alt={activeStudent.nameEn}
+                      className="w-16 h-20 object-cover object-top border border-emerald-900/40 rounded"
+                    />
+                  )}
                 </div>
               </div>
 
