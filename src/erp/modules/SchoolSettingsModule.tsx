@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
   Check,
@@ -10,10 +10,12 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  Volume2,
 } from 'lucide-react';
-import { erpDb } from '../../db/erpDatabase';
+import { DEFAULT_QR_ATTENDANCE_SETTINGS, erpDb } from '../../db/erpDatabase';
 import { tr } from '../i18n';
 import { generateSaltHex, hashPasswordPbkdf2, recordErpAudit, sanitizeUserForDisplay } from '../security';
+import { fetchAndSyncQrSettings, saveQrAttendanceSettings } from '../services/qrAttendanceClient';
 import {
   ErpAuditLog,
   ErpGlobalSettings,
@@ -21,6 +23,7 @@ import {
   ErpUserAccount,
   ErpUserRole,
   ImageTransform,
+  QrAttendanceSettings,
   SchoolProfile,
 } from '../types';
 
@@ -55,8 +58,19 @@ export const SchoolSettingsModule: React.FC<SchoolSettingsModuleProps> = ({
 }) => {
   const [form, setForm] = useState<SchoolProfile>({ ...profile });
   const [globalSet, setGlobalSet] = useState<ErpGlobalSettings>({ ...settings });
+  const [attendanceCfg, setAttendanceCfg] = useState<QrAttendanceSettings>(DEFAULT_QR_ATTENDANCE_SETTINGS);
   const [activeSubTab, setActiveSubTab] = useState<'school' | 'branding' | 'global' | 'security'>('school');
   const [activeAssetKey, setActiveAssetKey] = useState<'logo' | 'signature' | 'seal' | 'watermark'>('logo');
+
+  useEffect(() => {
+    let active = true;
+    void fetchAndSyncQrSettings().then(cfg => {
+      if (active) setAttendanceCfg(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Security / User creation state
   const [newUsername, setNewUsername] = useState('');
@@ -82,12 +96,13 @@ export const SchoolSettingsModule: React.FC<SchoolSettingsModuleProps> = ({
   const handleSaveGlobal = async (e: React.FormEvent) => {
     e.preventDefault();
     await erpDb.erpSettings.put({ ...globalSet, id: 'primary' });
+    await saveQrAttendanceSettings(attendanceCfg, currentUser).catch(() => {});
     await recordErpAudit({
       actorUsername: currentUser.username,
       actorRole: currentUser.role,
       action: 'update',
       module: 'GlobalSettings',
-      summary: `Updated global settings (Year: ${globalSet.academicYear}, Min Attendance: ${globalSet.minScholarshipAttendance}%)`,
+      summary: `Updated global settings (Year: ${globalSet.academicYear}, Min Attendance: ${globalSet.minScholarshipAttendance}%, Scan Chime: ${attendanceCfg.scanAudioChimeEnabled !== false ? 'On' : 'Off'})`,
     });
     onSaved();
     onNotice(tr(lang, 'গ্লোবাল সেটিংস সংরক্ষিত হয়েছে।', 'Global settings saved.'));
@@ -697,10 +712,29 @@ export const SchoolSettingsModule: React.FC<SchoolSettingsModuleProps> = ({
             </div>
           </div>
 
-          <div className="flex justify-end">
+          <div className="pt-3 border-t border-stone-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <label className="flex items-center gap-2.5 cursor-pointer text-xs text-stone-800 dark:text-slate-200 font-semibold">
+              <input
+                type="checkbox"
+                checked={attendanceCfg.scanAudioChimeEnabled !== false}
+                onChange={e =>
+                  setAttendanceCfg(prev => ({ ...prev, scanAudioChimeEnabled: e.target.checked }))
+                }
+                className="rounded text-[#145343]"
+              />
+              <Volume2 className="w-4 h-4 text-[#145343] dark:text-emerald-400 shrink-0" />
+              <span>
+                {tr(
+                  lang,
+                  'সফল QR ও OCR স্ক্যানের সময় অডিও কনফার্মেশন শব্দ (Chime) চালু রাখুন',
+                  'Play audio confirmation chime on successful QR/OCR scans'
+                )}
+              </span>
+            </label>
+
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white text-xs font-bold flex items-center gap-2"
+              className="px-4 py-2 rounded-lg bg-[#145343] hover:bg-[#0f3f33] text-white text-xs font-bold flex items-center gap-2 self-end sm:self-auto shrink-0"
             >
               <Save className="w-4 h-4" />
               <span>{tr(lang, 'সেটিংস সংরক্ষণ করুন', 'Save Global Settings')}</span>

@@ -13,6 +13,7 @@ export const SIDEBAR_LABELS: Record<string, BilingualText> = {
   attendance: { bn: 'উপস্থিতি ও স্মার্ট স্ক্যানার', en: 'Attendance & Scanners' },
   'qr-scanner': { bn: 'স্মার্ট QR স্ক্যানার', en: 'Smart QR Scanner' },
   'ocr-scanner': { bn: 'স্মার্ট ID ক্যামেরা স্ক্যানার', en: 'Smart ID Camera Scanner' },
+  'face-scanner': { bn: 'AI ফেস রিকগনিশন হাজিরা', en: 'AI Face Attendance' },
   exams: { bn: 'পরীক্ষা ও মূল্যায়ন', en: 'Examinations' },
   results: { bn: 'ফলাফল ও ট্যাবুলেশন', en: 'Results & Tabulation' },
   'result-designer': { bn: 'একাডেমিক ট্রান্সক্রিপ্ট ডিজাইন', en: 'Transcript Designer' },

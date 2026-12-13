@@ -10,6 +10,7 @@ import {
   Printer,
   RefreshCw,
   Save,
+  ScanFace,
   ScanLine,
   ScanText,
   Search,
@@ -27,6 +28,7 @@ import { syncServerAttendanceToLocal } from '../services/qrAttendanceClient';
 import { getBangladeshDateTime } from '../../utils/qrTokenGenerator';
 import { SmartQrScannerModule } from './SmartQrScannerModule';
 import { SmartOcrScannerModule } from './SmartOcrScannerModule';
+import { SmartFaceAttendanceModule } from './SmartFaceAttendanceModule';
 import {
   AttendanceStatus,
   ErpLanguage,
@@ -41,7 +43,7 @@ import {
 import { PeriodTiming, SchoolClass } from '../../types';
 
 export type AttendanceHubTab = 'daily' | 'scanner' | 'history' | 'reports';
-export type ScannerEngineMode = 'qr' | 'ocr';
+export type ScannerEngineMode = 'qr' | 'ocr' | 'face';
 
 interface AttendanceModuleProps {
   lang: ErpLanguage;
@@ -69,7 +71,7 @@ interface StudentDayLogRow {
   dayName: string;
   status: AttendanceStatus;
   scanTime?: string;
-  method: 'OCR' | 'QR' | 'Manual';
+  method: 'OCR' | 'QR' | 'Face AI' | 'Manual';
   sessionLabel?: string;
   remarks?: string;
 }
@@ -136,8 +138,9 @@ function getStatusLabel(lang: ErpLanguage, status?: AttendanceStatus): string {
   return tr(lang, 'অচিহ্নিত (Pending)', 'Pending');
 }
 
-function getCaptureMethodLabel(log?: QrAttendanceLogRecord): 'OCR' | 'QR' | 'Manual' {
+function getCaptureMethodLabel(log?: QrAttendanceLogRecord): 'OCR' | 'QR' | 'Face AI' | 'Manual' {
   if (!log) return 'Manual';
+  if (log.captureMethod === 'face') return 'Face AI';
   if (log.captureMethod === 'ocr') return 'OCR';
   if (log.captureMethod === 'qr') return 'QR';
   return 'Manual';
@@ -746,6 +749,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
   const studentHistoryAllLogs = useMemo((): StudentDayLogRow[] => {
     if (!selectedHistoryStudent) return [];
     const byDate = new Map<string, StudentDayLogRow>();
+    const updatedAtByDate = new Map<string, string>();
 
     const formatDay = (iso: string) => {
       const d = new Date(`${iso}T12:00:00Z`);
@@ -763,6 +767,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         method: 'Manual',
         sessionLabel: `${doc.className} (${doc.sectionName})`,
       });
+      updatedAtByDate.set(doc.date, doc.updatedAt || '');
     }
 
     const matchingScans = qrLogs
@@ -776,6 +781,10 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
 
     for (const log of matchingScans) {
       const prev = byDate.get(log.date);
+      const regUpdatedAt = updatedAtByDate.get(log.date) || '';
+      if (prev && regUpdatedAt && log.scannedAtIso < regUpdatedAt) {
+        continue;
+      }
       const method = getCaptureMethodLabel(log);
       byDate.set(log.date, {
         date: log.date,
@@ -786,6 +795,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
         sessionLabel: log.periodIndex ? `${log.sessionType} (P${log.periodIndex})` : log.sessionType,
         remarks: log.correctionReason || prev?.remarks,
       });
+      updatedAtByDate.set(log.date, log.scannedAtIso);
     }
 
     return Array.from(byDate.values())
@@ -1026,6 +1036,18 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 <ScanText className="w-3.5 h-3.5" />
                 <span>{tr(lang, 'ID কাগজ ক্যামেরা (OCR)', 'ID Paper Camera (OCR)')}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setScannerMode('face')}
+                className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 whitespace-nowrap transition ${
+                  scannerMode === 'face'
+                    ? 'bg-[#145343] text-white'
+                    : 'text-stone-600 dark:text-slate-300 hover:text-stone-900'
+                }`}
+              >
+                <ScanFace className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'AI ফেস রিকগনিশন', 'AI Face Recognition')}</span>
+              </button>
             </div>
           </div>
 
@@ -1044,7 +1066,7 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               onChanged={onChanged}
               onNotice={onNotice}
             />
-          ) : (
+          ) : scannerMode === 'ocr' ? (
             <SmartOcrScannerModule
               lang={lang}
               profile={profile}
@@ -1055,6 +1077,20 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
               currentUser={currentUser}
               cloudCanEdit={cloudCanEdit}
               studentAttendance={studentAttendance}
+              onOpenCloudLogin={onOpenCloudLogin}
+              onChanged={onChanged}
+              onNotice={onNotice}
+            />
+          ) : (
+            <SmartFaceAttendanceModule
+              lang={lang}
+              profile={profile}
+              students={mergedStudents}
+              staff={staff}
+              classes={classes}
+              academicYear={academicYear}
+              currentUser={currentUser}
+              cloudCanEdit={cloudCanEdit}
               onOpenCloudLogin={onOpenCloudLogin}
               onChanged={onChanged}
               onNotice={onNotice}
@@ -1162,6 +1198,17 @@ export const AttendanceModule: React.FC<AttendanceModuleProps> = ({
                 >
                   <ScanText className="w-3.5 h-3.5" />
                   <span>{tr(lang, 'ID ক্যামেরা', 'ID Camera')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScannerMode('face');
+                    setActiveTab('scanner');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <ScanFace className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'AI ফেস', 'AI Face')}</span>
                 </button>
               </div>
             )}

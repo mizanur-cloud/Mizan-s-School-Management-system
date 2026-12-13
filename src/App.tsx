@@ -455,6 +455,13 @@ export default function App() {
       setActiveModule('attendance');
       return;
     }
+    if (mod === 'face-scanner') {
+      setAttendanceInitialTab('scanner');
+      setAttendanceScannerMode('face');
+      setAttendanceNavNonce(n => n + 1);
+      setActiveModule('attendance');
+      return;
+    }
     if (mod === 'attendance') {
       setAttendanceInitialTab('daily');
       setAttendanceNavNonce(n => n + 1);
@@ -707,6 +714,10 @@ export default function App() {
                 exams={exams}
                 notices={notices}
                 routineState={routineState}
+                academicYear={academicYear}
+                currentUser={currentUser}
+                onChanged={reloadErpData}
+                onNotice={showNotice}
                 onNavigateModule={handleNavigateModule}
                 onLaunchSmartManagement={handleLaunchSmartManagement}
               />

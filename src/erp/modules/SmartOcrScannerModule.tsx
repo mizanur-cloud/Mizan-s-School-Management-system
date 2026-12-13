@@ -314,8 +314,14 @@ export const SmartOcrScannerModule: React.FC<SmartOcrScannerModuleProps> = ({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('environment');
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string | null>(null);
   const [cloudQuotaNotice, setCloudQuotaNotice] = useState<string | null>(null);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(
+    () => DEFAULT_QR_ATTENDANCE_SETTINGS.scanAudioChimeEnabled !== false
+  );
   const [showPreprocessedPreview, setShowPreprocessedPreview] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSoundEnabled(settings.scanAudioChimeEnabled !== false);
+  }, [settings.scanAudioChimeEnabled]);
 
   // Recognition telemetry & verification popup
   const [liveQuality, setLiveQuality] = useState<ImageQualityMetrics | null>(null);
@@ -1353,6 +1359,31 @@ export const SmartOcrScannerModule: React.FC<SmartOcrScannerModuleProps> = ({
     }
   };
 
+  const handleToggleSound = async () => {
+    const nextEnabled = !soundEnabled;
+    setSoundEnabled(nextEnabled);
+    const nextSettings: QrAttendanceSettings = {
+      ...settings,
+      scanAudioChimeEnabled: nextEnabled,
+      updatedAt: new Date().toISOString(),
+    };
+    setSettings(nextSettings);
+    setSettingsDraft(prev => ({ ...prev, scanAudioChimeEnabled: nextEnabled }));
+    try {
+      if (canEditSettings) {
+        const res = await saveQrAttendanceSettings(nextSettings, effectiveActor);
+        if (res.ok) {
+          setSettings(res.settings);
+          setSettingsDraft(res.settings);
+        }
+      } else {
+        await erpDb.qrAttendanceSettings.put(nextSettings);
+      }
+    } catch {
+      // Keep local toggle responsive
+    }
+  };
+
   // Sync offline queue manually
   const handleFlushQueue = async () => {
     setSyncingQueue(true);
@@ -2105,9 +2136,9 @@ export const SmartOcrScannerModule: React.FC<SmartOcrScannerModuleProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setSoundEnabled(s => !s)}
+                    onClick={() => void handleToggleSound()}
                     className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-300 flex items-center gap-1"
-                    title="Toggle sound"
+                    title={soundEnabled ? 'Mute sound' : 'Unmute sound'}
                   >
                     {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                   </button>
@@ -2962,6 +2993,24 @@ export const SmartOcrScannerModule: React.FC<SmartOcrScannerModuleProps> = ({
                   lang,
                   'নির্ধারিত সময়ের বাইরে স্ক্যান বন্ধ রাখুন',
                   'Strictly enforce opening & closing time window'
+                )}
+              </span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canEditSettings}
+                checked={settingsDraft.scanAudioChimeEnabled !== false}
+                onChange={e =>
+                  setSettingsDraft(prev => ({ ...prev, scanAudioChimeEnabled: e.target.checked }))
+                }
+              />
+              <span className="font-semibold">
+                {tr(
+                  lang,
+                  'সফল QR ও OCR স্ক্যানের সময় অডিও কনফার্মেশন শব্দ (Chime) চালু রাখুন',
+                  'Play audio confirmation chime on successful QR/OCR scans'
                 )}
               </span>
             </label>

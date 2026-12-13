@@ -18,6 +18,7 @@
     "@types/file-saver": "^2.0.7",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^6.1.1",
+    "@vladmandic/face-api": "^1.7.15",
     "dexie": "^4.4.7",
     "docx": "^9.15.3",
     "dotenv": "^17.2.3",

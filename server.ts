@@ -9,6 +9,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createAttendanceContextAndQrRouter } from './server/qrAttendanceService';
 import { createOcrAttendanceRouter } from './server/ocrAttendanceService';
+import { createFaceAttendanceRouters } from './server/faceAttendanceService';
 
 dotenv.config();
 
@@ -254,6 +255,9 @@ const attendanceRouters = createAttendanceContextAndQrRouter({
 
 app.use('/api/qr-attendance', attendanceRouters.qrRouter);
 app.use('/api/ocr-attendance', createOcrAttendanceRouter(attendanceRouters.context));
+const faceRouters = createFaceAttendanceRouters(attendanceRouters.context);
+app.use('/api/face', faceRouters.faceRouter);
+app.use('/api/attendance', faceRouters.attendanceRouter);
 
 // Server-side RBAC session verification endpoint
 app.get('/api/auth/status', async (req: Request, res: Response) => {

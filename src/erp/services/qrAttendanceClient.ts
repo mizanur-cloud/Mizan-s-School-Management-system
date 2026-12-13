@@ -456,6 +456,7 @@ export async function syncAllLogsToDailyRegisters(targetDate?: string): Promise<
     const sample = sorted[sorted.length - 1];
     const existing = await erpDb.studentAttendance.get(docId);
     const nextRecords: Record<string, AttendanceStatus> = { ...(existing?.records || {}) };
+    const existingUpdatedAt = existing?.updatedAt || '';
     let changed = !existing;
 
     for (const log of sorted) {
@@ -463,7 +464,8 @@ export async function syncAllLogsToDailyRegisters(targetDate?: string): Promise<
         studentByDbId.get(log.studentDbId) ||
         (log.studentId ? studentByStudentId.get(log.studentId.trim().toLowerCase()) : undefined);
       const targetId = matched?.id || log.studentDbId;
-      if (nextRecords[targetId] !== log.status) {
+      const logIsNewerThanRegister = !existingUpdatedAt || log.scannedAtIso > existingUpdatedAt;
+      if (!nextRecords[targetId] || (logIsNewerThanRegister && nextRecords[targetId] !== log.status)) {
         nextRecords[targetId] = log.status;
         changed = true;
       }

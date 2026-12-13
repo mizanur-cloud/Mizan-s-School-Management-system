@@ -177,6 +177,7 @@ export const DEFAULT_QR_ATTENDANCE_SETTINGS: QrAttendanceSettings = {
   ocrCooldownMs: 3000,
   ocrRequireConfirmation: false,
   ocrEnginePreference: 'hybrid',
+  scanAudioChimeEnabled: true,
   updatedAt: new Date().toISOString(),
 };
 

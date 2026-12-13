@@ -6,6 +6,7 @@ import {
   BookOpen,
   Building2,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -32,18 +33,23 @@ import {
   RotateCcw,
   ScanLine,
   ScanText,
+  Search,
   ShieldCheck,
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
+import { erpDb } from '../../db/erpDatabase';
 import { formatNum, tr } from '../i18n';
+import { recordErpAudit } from '../security';
 import { getBangladeshDateTime } from '../../utils/qrTokenGenerator';
 import {
   AttendanceStatus,
   ErpGlobalSettings,
   ErpLanguage,
   ErpModuleId,
+  ErpUserRole,
   ExamRecord,
   FeePaymentRecord,
   NoticeRecord,
@@ -73,6 +79,10 @@ interface DashboardModuleProps {
   exams: ExamRecord[];
   notices: NoticeRecord[];
   routineState: AppState;
+  academicYear?: string;
+  currentUser?: { username: string; role: ErpUserRole };
+  onChanged?: () => void;
+  onNotice?: (msg: string) => void;
   onNavigateModule: (mod: ErpModuleId) => void;
   onLaunchSmartManagement: (tab?: WorkspaceTab) => void;
 }
@@ -141,6 +151,15 @@ function extractClassOrder(cls: SchoolClass): number {
   return match ? parseInt(match[1], 10) : 99;
 }
 
+function normClassKey(val?: string): string {
+  return (val || '').trim().toLowerCase();
+}
+
+function normSectionKey(val?: string): string {
+  const clean = (val || '').trim().toLowerCase();
+  return clean.startsWith('section ') ? clean.slice('section '.length).trim() : clean;
+}
+
 export const DashboardModule: React.FC<DashboardModuleProps> = ({
   lang,
   profile,
@@ -153,6 +172,10 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   exams,
   notices,
   routineState,
+  academicYear = '2026-2027',
+  currentUser = { username: 'Administrator', role: 'admin' },
+  onChanged,
+  onNotice,
   onNavigateModule,
   onLaunchSmartManagement,
 }) => {
@@ -169,6 +192,16 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const [spotlightIndex, setSpotlightIndex] = useState(0);
   const [spotlightAuto, setSpotlightAuto] = useState(true);
   const [showFullLiveBoard, setShowFullLiveBoard] = useState(false);
+
+  // Quick Student Attendance Summary & One-Click Mark State
+  const [attPanelTab, setAttPanelTab] = useState<'quick' | 'classes' | 'scans'>('quick');
+  const [quickClassFilter, setQuickClassFilter] = useState<string>('ALL');
+  const [quickStatusFilter, setQuickStatusFilter] = useState<'All' | 'Pending' | AttendanceStatus>('All');
+  const [quickSearch, setQuickSearch] = useState<string>('');
+  const [optimisticMarks, setOptimisticMarks] = useState<Record<string, AttendanceStatus>>({});
+  const [savingStudentId, setSavingStudentId] = useState<string | null>(null);
+  const [recentFlashId, setRecentFlashId] = useState<string | null>(null);
+  const [markingBatch, setMarkingBatch] = useState(false);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
@@ -188,6 +221,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   /* -------------------- TODAY ATTENDANCE STATS -------------------- */
   const todayAttendanceStats = useMemo(() => {
     const statusByStudentId = new Map<string, AttendanceStatus>();
+    const updatedAtByStudentId = new Map<string, string>();
+    const methodByStudentId = new Map<string, 'OCR' | 'QR' | 'Manual'>();
     const studentByNormSid = new Map<string, StudentRecord>();
     const studentByDbId = new Map<string, StudentRecord>();
 
@@ -199,9 +234,14 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
 
     attendance
       .filter(a => a.date === today)
+      .sort((a, b) => (a.updatedAt || '').localeCompare(b.updatedAt || ''))
       .forEach(rec => {
         Object.entries(rec.records || {}).forEach(([sid, st]) => {
-          if (st) statusByStudentId.set(sid, st);
+          if (st) {
+            statusByStudentId.set(sid, st);
+            updatedAtByStudentId.set(sid, rec.updatedAt || '');
+            methodByStudentId.set(sid, 'Manual');
+          }
         });
       });
 
@@ -214,8 +254,20 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         studentByDbId.get(log.studentDbId) ||
         (log.studentId ? studentByNormSid.get(log.studentId.trim().toLowerCase()) : undefined);
       const key = matched?.id || log.studentDbId;
-      statusByStudentId.set(key, log.status);
+      const existingUpdated = updatedAtByStudentId.get(key) || '';
+      if (!statusByStudentId.has(key) || !existingUpdated || log.scannedAtIso >= existingUpdated) {
+        statusByStudentId.set(key, log.status);
+        updatedAtByStudentId.set(key, log.scannedAtIso);
+        methodByStudentId.set(key, log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual');
+      }
     }
+
+    Object.entries(optimisticMarks).forEach(([sid, st]) => {
+      if (st) {
+        statusByStudentId.set(sid, st);
+        methodByStudentId.set(sid, 'Manual');
+      }
+    });
 
     let present = 0;
     let late = 0;
@@ -302,8 +354,166 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
       pct,
       classBreakdown,
       recentScans,
+      statusByStudentId,
+      methodByStudentId,
     };
-  }, [attendance, qrLogs, activeStudents, today]);
+  }, [attendance, qrLogs, activeStudents, today, optimisticMarks]);
+
+  const quickClassOptions = useMemo(() => {
+    const set = new Set<string>();
+    activeStudents.forEach(s => {
+      if (s.className) set.add(s.className);
+    });
+    return Array.from(set);
+  }, [activeStudents]);
+
+  const quickFilteredStudents = useMemo(() => {
+    const q = quickSearch.trim().toLowerCase();
+    return [...activeStudents]
+      .filter(s => quickClassFilter === 'ALL' || normClassKey(s.className) === normClassKey(quickClassFilter))
+      .filter(s => {
+        const st = todayAttendanceStats.statusByStudentId.get(s.id);
+        if (quickStatusFilter === 'Pending') return !st;
+        if (quickStatusFilter !== 'All') return st === quickStatusFilter;
+        return true;
+      })
+      .filter(s => {
+        if (!q) return true;
+        const hay = `${s.nameEn} ${s.nameBn || ''} ${s.studentId} ${s.rollNumber || ''} ${s.className} ${s.sectionName || ''}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        const clsCmp = a.className.localeCompare(b.className);
+        if (clsCmp !== 0) return clsCmp;
+        return Number(a.rollNumber || 9999) - Number(b.rollNumber || 9999);
+      });
+  }, [activeStudents, quickClassFilter, quickStatusFilter, quickSearch, todayAttendanceStats]);
+
+  const quickPendingCount = useMemo(
+    () => quickFilteredStudents.filter(s => !todayAttendanceStats.statusByStudentId.get(s.id)).length,
+    [quickFilteredStudents, todayAttendanceStats]
+  );
+
+  const handleQuickMarkStudent = async (student: StudentRecord, nextStatus: 'Present' | 'Absent') => {
+    setSavingStudentId(student.id);
+    setRecentFlashId(student.id);
+    setOptimisticMarks(prev => ({ ...prev, [student.id]: nextStatus }));
+    try {
+      const todayDocs = await erpDb.studentAttendance.where('date').equals(today).toArray();
+      const matchedDoc = todayDocs.find(
+        doc =>
+          normClassKey(doc.className) === normClassKey(student.className) &&
+          normSectionKey(doc.sectionName) === normSectionKey(student.sectionName)
+      );
+      const docId = matchedDoc?.id || `${today}__${student.className}__${student.sectionName || 'Section A'}`;
+      const nowIso = new Date().toISOString();
+      const nextRecords: Record<string, AttendanceStatus> = {
+        ...(matchedDoc?.records || {}),
+        [student.id]: nextStatus,
+      };
+      await erpDb.studentAttendance.put({
+        id: docId,
+        date: today,
+        className: matchedDoc?.className || student.className,
+        sectionName: matchedDoc?.sectionName || student.sectionName || 'Section A',
+        academicYear: matchedDoc?.academicYear || student.academicYear || academicYear,
+        records: nextRecords,
+        markedBy: currentUser.username,
+        updatedAt: nowIso,
+      });
+      await recordErpAudit({
+        actorUsername: currentUser.username,
+        actorRole: currentUser.role,
+        action: 'update',
+        module: 'Attendance',
+        targetId: docId,
+        summary: `Dashboard quick-marked ${student.nameEn} (${student.studentId}) as ${nextStatus} on ${today}`,
+      });
+      onChanged?.();
+      const displayName = lang === 'bn' ? student.nameBn || student.nameEn : student.nameEn;
+      onNotice?.(
+        nextStatus === 'Present'
+          ? tr(lang, `${displayName}-কে উপস্থিত চিহ্নিত করা হয়েছে।`, `Marked ${displayName} as Present.`)
+          : tr(lang, `${displayName}-কে অনুপস্থিত চিহ্নিত করা হয়েছে।`, `Marked ${displayName} as Absent.`)
+      );
+    } finally {
+      setSavingStudentId(null);
+      setOptimisticMarks(prev => {
+        const next = { ...prev };
+        delete next[student.id];
+        return next;
+      });
+      window.setTimeout(() => {
+        setRecentFlashId(cur => (cur === student.id ? null : cur));
+      }, 360);
+    }
+  };
+
+  const handleMarkPendingPresent = async () => {
+    const pendingStudents = quickFilteredStudents.filter(s => !todayAttendanceStats.statusByStudentId.get(s.id));
+    if (pendingStudents.length === 0) return;
+    setMarkingBatch(true);
+    const optimisticPatch: Record<string, AttendanceStatus> = {};
+    pendingStudents.forEach(s => {
+      optimisticPatch[s.id] = 'Present';
+    });
+    setOptimisticMarks(prev => ({ ...prev, ...optimisticPatch }));
+    try {
+      const todayDocs = await erpDb.studentAttendance.where('date').equals(today).toArray();
+      const grouped = new Map<string, StudentRecord[]>();
+      pendingStudents.forEach(s => {
+        const key = `${normClassKey(s.className)}__${normSectionKey(s.sectionName)}`;
+        const arr = grouped.get(key) || [];
+        arr.push(s);
+        grouped.set(key, arr);
+      });
+
+      const nowIso = new Date().toISOString();
+      for (const groupList of grouped.values()) {
+        const sample = groupList[0];
+        const matchedDoc = todayDocs.find(
+          doc =>
+            normClassKey(doc.className) === normClassKey(sample.className) &&
+            normSectionKey(doc.sectionName) === normSectionKey(sample.sectionName)
+        );
+        const docId = matchedDoc?.id || `${today}__${sample.className}__${sample.sectionName || 'Section A'}`;
+        const nextRecords: Record<string, AttendanceStatus> = { ...(matchedDoc?.records || {}) };
+        groupList.forEach(s => {
+          nextRecords[s.id] = 'Present';
+        });
+        await erpDb.studentAttendance.put({
+          id: docId,
+          date: today,
+          className: matchedDoc?.className || sample.className,
+          sectionName: matchedDoc?.sectionName || sample.sectionName || 'Section A',
+          academicYear: matchedDoc?.academicYear || sample.academicYear || academicYear,
+          records: nextRecords,
+          markedBy: currentUser.username,
+          updatedAt: nowIso,
+        });
+      }
+
+      await recordErpAudit({
+        actorUsername: currentUser.username,
+        actorRole: currentUser.role,
+        action: 'update',
+        module: 'Attendance',
+        targetId: today,
+        summary: `Dashboard quick-marked ${pendingStudents.length} pending students as Present on ${today}`,
+      });
+      onChanged?.();
+      onNotice?.(
+        tr(
+          lang,
+          `বাকি ${formatNum(pendingStudents.length, lang)} জন শিক্ষার্থীকে উপস্থিত চিহ্নিত করা হয়েছে।`,
+          `Marked ${pendingStudents.length} remaining students as Present.`
+        )
+      );
+    } finally {
+      setMarkingBatch(false);
+      setOptimisticMarks({});
+    }
+  };
 
   /* -------------------- LIVE ROUTINE BLOCK COMPUTATION -------------------- */
   const subjectMap = useMemo(
@@ -958,152 +1168,379 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
               <div className="flex-1 grid grid-cols-5 gap-1.5 text-center text-xs">
                 {[
                   {
+                    key: 'Present' as const,
                     label: tr(lang, 'উপস্থিত', 'Present'),
                     val: todayAttendanceStats.present,
                     cls: 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/75 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300',
                   },
                   {
+                    key: 'Late' as const,
                     label: tr(lang, 'বিলম্ব', 'Late'),
                     val: todayAttendanceStats.late,
                     cls: 'border-amber-200 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300',
                   },
                   {
+                    key: 'Absent' as const,
                     label: tr(lang, 'অনুপস্থিত', 'Absent'),
                     val: todayAttendanceStats.absent,
                     cls: 'border-rose-200 dark:border-rose-800/80 bg-rose-50/75 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300',
                   },
                   {
+                    key: 'Leave' as const,
                     label: tr(lang, 'ছুটি', 'Leave'),
                     val: todayAttendanceStats.leave,
                     cls: 'border-sky-200 dark:border-sky-800/80 bg-sky-50/75 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300',
                   },
                   {
+                    key: 'Pending' as const,
                     label: tr(lang, 'বাকি', 'Pending'),
                     val: todayAttendanceStats.unmarked,
                     cls: 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-slate-300',
                   },
-                ].map(item => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => onNavigateModule('attendance')}
-                    className={`rounded-xl border px-1.5 py-2 transition hover:opacity-90 ${item.cls}`}
-                  >
-                    <div className="text-[10px] font-semibold truncate">{item.label}</div>
-                    <div className="text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 leading-tight">
-                      {formatNum(item.val, lang)}
-                    </div>
-                  </button>
-                ))}
+                ].map(item => {
+                  const isActiveFilter = attPanelTab === 'quick' && quickStatusFilter === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setAttPanelTab('quick');
+                        setQuickStatusFilter(prev => (prev === item.key ? 'All' : item.key));
+                      }}
+                      className={`rounded-xl border px-1.5 py-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#145343] ${item.cls} ${
+                        isActiveFilter ? 'ring-2 ring-[#145343] dark:ring-emerald-400' : 'hover:opacity-90'
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold truncate">{item.label}</div>
+                      <div className="text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 leading-tight">
+                        {formatNum(item.val, lang)}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Class-wise Breakdown & Live Scan Feed Side-by-Side */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-stone-200/75 dark:border-slate-800">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-stone-700 dark:text-slate-200">
-                    {tr(lang, 'শ্রেণিভিত্তিক উপস্থিতি', 'Class-wise Today')}
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-stone-500">
-                    {formatNum(todayAttendanceStats.classBreakdown.length, lang)} {tr(lang, 'শ্রেণি', 'cls')}
-                  </span>
+            {/* Quick Student Attendance Sub-panel Switcher (Quick Mark | Class Summary | Live Scans) */}
+            <div className="pt-2.5 border-t border-stone-200/75 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-stone-100 dark:bg-slate-900 border border-stone-200/70 dark:border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAttPanelTab('quick')}
+                    className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors ${
+                      attPanelTab === 'quick'
+                        ? 'bg-white dark:bg-slate-800 text-[#145343] dark:text-emerald-300 shadow-xs'
+                        : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tr(lang, '১-ক্লিক হাজিরা', 'Quick Mark')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttPanelTab('classes')}
+                    className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors ${
+                      attPanelTab === 'classes'
+                        ? 'bg-white dark:bg-slate-800 text-[#145343] dark:text-emerald-300 shadow-xs'
+                        : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tr(lang, 'শ্রেণি সারসংক্ষেপ', 'Class Summary')} · {formatNum(todayAttendanceStats.classBreakdown.length, lang)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttPanelTab('scans')}
+                    className={`px-2.5 py-1 rounded-md font-semibold whitespace-nowrap transition-colors ${
+                      attPanelTab === 'scans'
+                        ? 'bg-white dark:bg-slate-800 text-[#145343] dark:text-emerald-300 shadow-xs'
+                        : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tr(lang, 'লাইভ স্ক্যান', 'Scans')} · {formatNum(todayAttendanceStats.recentScans.length, lang)}
+                  </button>
                 </div>
-                {todayAttendanceStats.classBreakdown.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500">
-                    {tr(lang, 'কোনো সক্রিয় শ্রেণি পাওয়া যায়নি।', 'No active classes found.')}
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                    {todayAttendanceStats.classBreakdown.map(cls => {
-                      const att = cls.present + cls.late;
-                      const pct = cls.total > 0 ? Math.round((att / cls.total) * 100) : 0;
-                      return (
-                        <button
-                          key={cls.className}
-                          type="button"
-                          onClick={() => onNavigateModule('attendance')}
-                          className="w-full text-left rounded-lg border border-stone-200/80 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-900/50 hover:border-[#145343]/50 px-2.5 py-1.5 text-xs space-y-1 transition"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-stone-800 dark:text-slate-100 truncate">
-                              {cls.className}
-                            </span>
-                            <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-slate-300 shrink-0">
-                              <strong className="text-emerald-700 dark:text-emerald-400">{formatNum(att, lang)}</strong>/{formatNum(cls.total, lang)} ({formatNum(pct, lang)}%)
-                            </span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-600 rounded-full transition-all duration-300"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+
+                {attPanelTab === 'quick' && quickPendingCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={markingBatch}
+                    onClick={() => void handleMarkPendingPresent()}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50 transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {tr(lang, `বাকি ${formatNum(quickPendingCount, lang)} জন উপস্থিত`, `Mark ${quickPendingCount} Present`)}
+                    </span>
+                  </button>
                 )}
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-stone-700 dark:text-slate-200">
-                    {tr(lang, 'সাম্প্রতিক লাইভ স্ক্যান', 'Recent Live Scans')}
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-stone-500">
-                    {formatNum(todayAttendanceStats.recentScans.length, lang)} {tr(lang, 'টি', 'items')}
-                  </span>
-                </div>
-                {todayAttendanceStats.recentScans.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400 space-y-2">
-                    <p>
-                      {tr(
-                        lang,
-                        'আজ এখনো কোনো QR বা ID ক্যামেরা স্ক্যান হয়নি।',
-                        'No QR or ID Camera scans recorded today yet.'
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateModule('ocr-scanner')}
-                      className="text-xs font-semibold text-[#145343] dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <ScanText className="w-3.5 h-3.5" />
-                      <span>{tr(lang, 'স্ক্যানার চালু করুন', 'Open Scanner')}</span>
-                    </button>
+              {attPanelTab === 'quick' && (
+                <div className="space-y-2">
+                  {/* Quick Class + Search + Status Filters */}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={quickSearch}
+                        onChange={e => setQuickSearch(e.target.value)}
+                        placeholder={tr(lang, 'শিক্ষার্থীর নাম, রোল বা ID লিখুন...', 'Search name, roll or ID...')}
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-stone-900 dark:text-white placeholder:text-stone-400"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <select
+                        aria-label={tr(lang, 'শ্রেণি নির্বাচন', 'Filter by class')}
+                        value={quickClassFilter}
+                        onChange={e => setQuickClassFilter(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-stone-800 dark:text-slate-100 font-medium"
+                      >
+                        <option value="ALL">{tr(lang, 'সকল শ্রেণি', 'All Classes')}</option>
+                        {quickClassOptions.map(c => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={tr(lang, 'অবস্থা ফিল্টার', 'Filter by status')}
+                        value={quickStatusFilter}
+                        onChange={e => setQuickStatusFilter(e.target.value as 'All' | 'Pending' | AttendanceStatus)}
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-stone-800 dark:text-slate-100 font-medium"
+                      >
+                        <option value="All">{tr(lang, 'সব অবস্থা', 'All Status')}</option>
+                        <option value="Pending">{tr(lang, 'অচিহ্নিত (Pending)', 'Pending')}</option>
+                        <option value="Present">{tr(lang, 'উপস্থিত (Present)', 'Present')}</option>
+                        <option value="Absent">{tr(lang, 'অনুপস্থিত (Absent)', 'Absent')}</option>
+                        <option value="Late">{tr(lang, 'বিলম্ব (Late)', 'Late')}</option>
+                        <option value="Leave">{tr(lang, 'ছুটি (Leave)', 'Leave')}</option>
+                      </select>
+                    </div>
                   </div>
-                ) : (
-                  <div className="divide-y divide-stone-100 dark:divide-slate-800 rounded-xl border border-stone-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 max-h-56 overflow-y-auto">
-                    {todayAttendanceStats.recentScans.map(log => {
-                      const method = log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual';
-                      const badgeCls =
-                        log.status === 'Present'
-                          ? 'bg-emerald-600 text-white'
-                          : log.status === 'Late'
-                          ? 'bg-amber-500 text-slate-950'
-                          : log.status === 'Absent'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-sky-600 text-white';
-                      return (
-                        <div key={log.id} className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
-                          <div className="min-w-0">
-                            <div className="font-semibold text-stone-900 dark:text-white truncate">
-                              {lang === 'bn' ? log.studentNameBn || log.studentNameEn : log.studentNameEn}
+
+                  {/* High-Density 1-Click Present / Absent Student Rows */}
+                  {activeStudents.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400 flex items-center justify-between gap-3">
+                      <span>{tr(lang, 'কোনো সক্রিয় শিক্ষার্থী নিবন্ধিত নেই।', 'No active students enrolled yet.')}</span>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateModule('students')}
+                        className="px-3 py-1.5 rounded-lg bg-[#145343] text-white font-semibold whitespace-nowrap"
+                      >
+                        {tr(lang, 'শিক্ষার্থী যোগ করুন', 'Add Students')}
+                      </button>
+                    </div>
+                  ) : quickFilteredStudents.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400 flex items-center justify-between gap-3">
+                      <span>{tr(lang, 'নির্বাচিত ফিল্টারে কোনো শিক্ষার্থী পাওয়া যায়নি।', 'No students match the current filter.')}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickSearch('');
+                          setQuickClassFilter('ALL');
+                          setQuickStatusFilter('All');
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-slate-700 font-semibold text-stone-700 dark:text-slate-200 whitespace-nowrap"
+                      >
+                        {tr(lang, 'ফিল্টার রিসেট', 'Reset Filter')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-stone-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/55 divide-y divide-stone-100 dark:divide-slate-800 max-h-[238px] overflow-y-auto">
+                      {quickFilteredStudents.map(stu => {
+                        const st = todayAttendanceStats.statusByStudentId.get(stu.id);
+                        const source = todayAttendanceStats.methodByStudentId.get(stu.id);
+                        const isPresent = st === 'Present';
+                        const isAbsent = st === 'Absent';
+                        const isFlashing = recentFlashId === stu.id;
+                        const isSaving = savingStudentId === stu.id;
+
+                        const statusTextClass =
+                          st === 'Present'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : st === 'Absent'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : st === 'Late'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : st === 'Leave'
+                            ? 'text-sky-700 dark:text-sky-400'
+                            : 'text-stone-400 dark:text-slate-500';
+
+                        const statusText =
+                          st === 'Present'
+                            ? tr(lang, 'উপস্থিত', 'Present')
+                            : st === 'Absent'
+                            ? tr(lang, 'অনুপস্থিত', 'Absent')
+                            : st === 'Late'
+                            ? tr(lang, 'বিলম্ব', 'Late')
+                            : st === 'Leave'
+                            ? tr(lang, 'ছুটি', 'Leave')
+                            : tr(lang, 'অচিহ্নিত', 'Pending');
+
+                        return (
+                          <div
+                            key={stu.id}
+                            className={`px-3 py-2 flex items-center justify-between gap-2.5 text-xs transition-all duration-150 ${
+                              isFlashing
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 scale-[0.995]'
+                                : 'hover:bg-stone-50/80 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono tabular-nums text-[11px] text-stone-500 dark:text-slate-400 shrink-0">
+                                  #{stu.rollNumber || '—'}
+                                </span>
+                                <span className="font-semibold text-stone-900 dark:text-white truncate">
+                                  {lang === 'bn' ? stu.nameBn || stu.nameEn : stu.nameEn}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
+                                <span>{stu.className} ({stu.sectionName || 'A'})</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{stu.studentId}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className={`font-sans font-semibold ${statusTextClass}`}>
+                                  {statusText}
+                                  {source && st ? ` (${source})` : ''}
+                                </span>
+                              </div>
                             </div>
-                            <div className="text-[10px] text-stone-500 dark:text-slate-400 font-mono tabular-nums truncate">
-                              {log.studentId} · {log.className} ({log.sectionName}) · {log.scanTime} · {method}
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                aria-pressed={isPresent}
+                                disabled={isSaving}
+                                onClick={() => void handleQuickMarkStudent(stu, 'Present')}
+                                className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+                                  isPresent
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-stone-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:border-emerald-300'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                                <span>{tr(lang, 'উপস্থিত', 'Present')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={isAbsent}
+                                disabled={isSaving}
+                                onClick={() => void handleQuickMarkStudent(stu, 'Absent')}
+                                className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 ${
+                                  isAbsent
+                                    ? 'bg-rose-600 text-white border-rose-600'
+                                    : 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-stone-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:border-rose-300'
+                                }`}
+                              >
+                                <X className="w-3.5 h-3.5 shrink-0" />
+                                <span>{tr(lang, 'অনুপস্থিত', 'Absent')}</span>
+                              </button>
                             </div>
                           </div>
-                          <span className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>
-                            {log.status}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {attPanelTab === 'classes' && (
+                <div>
+                  {todayAttendanceStats.classBreakdown.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500">
+                      {tr(lang, 'কোনো সক্রিয় শ্রেণি পাওয়া যায়নি।', 'No active classes found.')}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-[250px] overflow-y-auto pr-1">
+                      {todayAttendanceStats.classBreakdown.map(cls => {
+                        const att = cls.present + cls.late;
+                        const pct = cls.total > 0 ? Math.round((att / cls.total) * 100) : 0;
+                        return (
+                          <button
+                            key={cls.className}
+                            type="button"
+                            onClick={() => {
+                              setQuickClassFilter(cls.className);
+                              setQuickStatusFilter('All');
+                              setAttPanelTab('quick');
+                            }}
+                            className="w-full text-left rounded-lg border border-stone-200/80 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-900/50 hover:border-[#145343]/50 px-3 py-2 text-xs space-y-1.5 transition"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-stone-800 dark:text-slate-100 truncate">
+                                {cls.className}
+                              </span>
+                              <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-slate-300 shrink-0">
+                                <strong className="text-emerald-700 dark:text-emerald-400">{formatNum(att, lang)}</strong>/{formatNum(cls.total, lang)} ({formatNum(pct, lang)}%)
+                                {cls.absent > 0 ? ` · ${tr(lang, 'অনু:', 'Abs:')} ${formatNum(cls.absent, lang)}` : ''}
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {attPanelTab === 'scans' && (
+                <div>
+                  {todayAttendanceStats.recentScans.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-stone-200 dark:border-slate-700 p-4 text-xs text-stone-500 dark:text-slate-400 space-y-2">
+                      <p>
+                        {tr(
+                          lang,
+                          'আজ এখনো কোনো QR বা ID ক্যামেরা স্ক্যান হয়নি।',
+                          'No QR or ID Camera scans recorded today yet.'
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateModule('ocr-scanner')}
+                        className="text-xs font-semibold text-[#145343] dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <ScanText className="w-3.5 h-3.5" />
+                        <span>{tr(lang, 'স্ক্যানার চালু করুন', 'Open Scanner')}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-stone-100 dark:divide-slate-800 rounded-xl border border-stone-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 max-h-[250px] overflow-y-auto">
+                      {todayAttendanceStats.recentScans.map(log => {
+                        const method = log.captureMethod === 'ocr' ? 'OCR' : log.captureMethod === 'qr' ? 'QR' : 'Manual';
+                        const statusCls =
+                          log.status === 'Present'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : log.status === 'Late'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : log.status === 'Absent'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-sky-700 dark:text-sky-400';
+                        return (
+                          <div key={log.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-stone-900 dark:text-white truncate">
+                                {lang === 'bn' ? log.studentNameBn || log.studentNameEn : log.studentNameEn}
+                              </div>
+                              <div className="text-[11px] text-stone-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                                {log.studentId} · {log.className} ({log.sectionName}) · {log.scanTime} · {method}
+                              </div>
+                            </div>
+                            <span className={`shrink-0 text-xs font-bold ${statusCls}`}>
+                              {log.status}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>

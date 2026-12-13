@@ -12,6 +12,7 @@ export type ErpModuleId =
   | 'attendance'
   | 'qr-scanner'
   | 'ocr-scanner'
+  | 'face-scanner'
   | 'exams'
   | 'results'
   | 'result-designer'
@@ -197,6 +198,7 @@ export interface QrAttendanceSettings {
   ocrCooldownMs?: number; // 1000-15000, default 3000
   ocrRequireConfirmation?: boolean;
   ocrEnginePreference?: OcrEnginePreference;
+  scanAudioChimeEnabled?: boolean;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -240,7 +242,7 @@ export interface QrAttendanceLogRecord {
   operatorRole: ErpUserRole;
   deviceInfo: string;
   syncStatus: 'synced' | 'pending' | 'failed';
-  captureMethod?: 'qr' | 'ocr' | 'manual';
+  captureMethod?: 'qr' | 'ocr' | 'face' | 'manual';
   ocrConfidence?: number;
   ocrEngine?: 'gemini_vision' | 'tesseract_local' | 'hybrid' | 'manual';
   correctionReason?: string;
@@ -725,3 +727,110 @@ export interface ErpGlobalSettings {
   activeAdmitTemplateId?: string;
   activeIdTemplateId?: string;
 }
+
+export type FacePersonCategory = 'Student' | 'Teacher' | 'Staff';
+export type BiometricEnrollmentStatus =
+  | 'enrolled'
+  | 'pending_consent'
+  | 'opted_out'
+  | 'withdrawn'
+  | 'not_enrolled';
+
+export interface FaceEnrollmentSummary {
+  key: string;
+  category: FacePersonCategory;
+  personDbId: string;
+  personId: string;
+  status: BiometricEnrollmentStatus;
+  guardianConsentGranted: boolean;
+  guardianConsentBy?: string;
+  guardianConsentAt?: string;
+  nonBiometricAlternative: 'qr' | 'manual' | 'none';
+  anglesCount: number;
+  qualityScore: number;
+  enrolledAt?: string;
+  retentionExpiresAt?: string;
+}
+
+export interface FaceAttendanceRecord {
+  id: string;
+  sessionKey: string;
+  date: string;
+  academicYear: string;
+  category: FacePersonCategory;
+  personDbId: string;
+  personId: string;
+  nameEn: string;
+  nameBn?: string;
+  className?: string;
+  sectionName?: string;
+  rollNumber?: string;
+  designation?: string;
+  department?: string;
+  photoDataUrl?: string;
+  status: AttendanceStatus;
+  captureMethod: 'face' | 'manual';
+  checkInTime: string;
+  checkInAtIso: string;
+  checkOutTime?: string;
+  checkOutAtIso?: string;
+  confidencePct?: number;
+  distance?: number;
+  livenessPassed: boolean;
+  livenessScore?: number;
+  spoofRiskScore?: number;
+  detectMs?: number;
+  matchMs?: number;
+  totalMs?: number;
+  operatorUsername: string;
+  operatorRole: ErpUserRole;
+  deviceInfo: string;
+  correctedBy?: string;
+  correctedAt?: string;
+  correctionReason?: string;
+}
+
+export interface FaceFailureLogEntry {
+  id: string;
+  timestamp: string;
+  date: string;
+  categoryHint?: FacePersonCategory | 'Auto';
+  reason: string;
+  message: string;
+  confidencePct?: number;
+  distance?: number;
+  livenessScore?: number;
+  spoofRiskScore?: number;
+  brightnessScore?: number;
+  facesCount?: number;
+  deviceInfo: string;
+  actor: string;
+}
+
+export interface FaceBiometricAuditEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  role: string;
+  action: string;
+  category?: FacePersonCategory;
+  personDbId?: string;
+  personId?: string;
+  summary: string;
+  deviceInfo?: string;
+}
+
+export interface FaceSystemSettings {
+  id: 'primary';
+  euclideanThreshold: number;
+  minDistinctMargin: number;
+  requireLiveness: boolean;
+  minLivenessScore: number;
+  maxSpoofRiskScore: number;
+  retentionDays: number;
+  cooldownMs: number;
+  allowAutoCheckOut: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+

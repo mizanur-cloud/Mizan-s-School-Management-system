@@ -53,6 +53,7 @@ export interface ServerQrSettings {
   ocrCooldownMs?: number;
   ocrRequireConfirmation?: boolean;
   ocrEnginePreference?: ServerOcrPreference;
+  scanAudioChimeEnabled?: boolean;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -96,7 +97,7 @@ export interface ServerQrLog {
   operatorRole: ServerUserRole;
   deviceInfo: string;
   syncStatus: 'synced';
-  captureMethod?: 'qr' | 'ocr' | 'manual';
+  captureMethod?: 'qr' | 'ocr' | 'face' | 'manual';
   ocrConfidence?: number;
   ocrEngine?: 'gemini_vision' | 'tesseract_local' | 'hybrid' | 'manual';
   correctionReason?: string;
@@ -168,6 +169,7 @@ const DEFAULT_SETTINGS: ServerQrSettings = {
   ocrCooldownMs: 3000,
   ocrRequireConfirmation: false,
   ocrEnginePreference: 'hybrid',
+  scanAudioChimeEnabled: true,
   updatedAt: new Date().toISOString(),
 };
 
@@ -582,6 +584,10 @@ export function createAttendanceContextAndQrRouter(options: CreateQrRouterOption
         rawEnginePref === 'hybrid' || rawEnginePref === 'gemini_vision' || rawEnginePref === 'tesseract_local'
           ? rawEnginePref
           : db.settings.ocrEnginePreference ?? 'hybrid',
+      scanAudioChimeEnabled:
+        typeof body.scanAudioChimeEnabled === 'boolean'
+          ? body.scanAudioChimeEnabled
+          : db.settings.scanAudioChimeEnabled ?? true,
       updatedAt: new Date().toISOString(),
       updatedBy: req.actor.username,
     };

@@ -258,8 +258,14 @@ export const SmartQrScannerModule: React.FC<SmartQrScannerModuleProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(
+    () => DEFAULT_QR_ATTENDANCE_SETTINGS.scanAudioChimeEnabled !== false
+  );
   const [manualQuery, setManualQuery] = useState('');
+
+  useEffect(() => {
+    setSoundEnabled(qrSettings.scanAudioChimeEnabled !== false);
+  }, [qrSettings.scanAudioChimeEnabled]);
 
   // Latest Student Verification Popup Card
   const [verificationPopup, setVerificationPopup] = useState<{
@@ -1144,6 +1150,31 @@ export const SmartQrScannerModule: React.FC<SmartQrScannerModuleProps> = ({
     }
   };
 
+  const handleToggleSound = async () => {
+    const nextEnabled = !soundEnabled;
+    setSoundEnabled(nextEnabled);
+    const nextSettings: QrAttendanceSettings = {
+      ...qrSettings,
+      scanAudioChimeEnabled: nextEnabled,
+      updatedAt: new Date().toISOString(),
+    };
+    setQrSettings(nextSettings);
+    setSettingsDraft(prev => ({ ...prev, scanAudioChimeEnabled: nextEnabled }));
+    try {
+      if (isAdminActor) {
+        const res = await saveQrAttendanceSettings(nextSettings, effectiveActor);
+        if (res.ok) {
+          setQrSettings(res.settings);
+          setSettingsDraft(res.settings);
+        }
+      } else {
+        await erpDb.qrAttendanceSettings.put(nextSettings);
+      }
+    } catch {
+      // Keep responsive local state even if offline
+    }
+  };
+
   const handleCreateLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     const stu = students.find(s => s.id === leaveForm.studentDbId);
@@ -1747,7 +1778,7 @@ export const SmartQrScannerModule: React.FC<SmartQrScannerModuleProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setSoundEnabled(s => !s)}
+                      onClick={() => void handleToggleSound()}
                       className="p-1.5 rounded-lg border border-stone-200 dark:border-slate-700 text-stone-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800"
                       title={soundEnabled ? 'Mute sound' : 'Unmute sound'}
                     >
@@ -2332,7 +2363,7 @@ export const SmartQrScannerModule: React.FC<SmartQrScannerModuleProps> = ({
                   <option value="info_only">{tr(lang, 'শুধু তথ্য প্রদর্শন (Info Only)', 'Info Only Alert')}</option>
                 </select>
               </div>
-              <div className="flex items-end pb-1.5">
+              <div className="flex flex-col justify-end gap-2 pb-1">
                 <label className="flex items-center gap-2 cursor-pointer font-semibold text-stone-700 dark:text-slate-200">
                   <input
                     type="checkbox"
@@ -2341,6 +2372,22 @@ export const SmartQrScannerModule: React.FC<SmartQrScannerModuleProps> = ({
                     className="rounded text-[#145343]"
                   />
                   <span>{tr(lang, 'শুধুমাত্র নির্ধারিত সময়সীমার মধ্যে স্ক্যান অনুমোদন করুন', 'Strictly enforce Opening–Closing window')}</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-stone-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.scanAudioChimeEnabled !== false}
+                    onChange={e => setSettingsDraft(p => ({ ...p, scanAudioChimeEnabled: e.target.checked }))}
+                    className="rounded text-[#145343]"
+                  />
+                  <span>
+                    {tr(
+                      lang,
+                      'সফল QR ও OCR স্ক্যানের সময় অডিও কনফার্মেশন শব্দ (Chime) চালু রাখুন',
+                      'Play audio confirmation chime on successful QR/OCR scans'
+                    )}
+                  </span>
                 </label>
               </div>
             </div>
