@@ -58,6 +58,17 @@ service cloud.firestore {
       return isSuperAdmin() || isActiveAdmin();
     }
 
+    // Active Mark Entry Teacher check (managed exclusively by Super Admin or Active Admin)
+    function isApprovedMarkTeacher() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/mark_entry_teachers/$(currentEmailKey()))
+        && get(/databases/$(database)/documents/mark_entry_teachers/$(currentEmailKey())).data.status == 'active';
+    }
+
+    function canEnterExamMarks() {
+      return canEditRoutine() || isApprovedMarkTeacher();
+    }
+
     // 3. Entity Validation Blueprints (Anti-Update-Gap)
     function isValidAdminAccount(data) {
       return data.keys().hasAll([
@@ -151,7 +162,10 @@ service cloud.firestore {
           'admin_paused',
           'admin_blocked',
           'admin_activated',
-          'admin_removed'
+          'admin_removed',
+          'mark_entry_teacher_update',
+          'exam_config_update',
+          'exam_marks_saved'
         ]
         && data.targetSummary is string && data.targetSummary.size() >= 1 && data.targetSummary.size() <= 400
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
@@ -327,6 +341,93 @@ service cloud.firestore {
         && data.updatedAt is timestamp
         && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100;
+    }
+
+    function isValidMarkEntryTeacher(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'name', 'status', 'allowedClasses', 'allowedSubjects',
+          'createdAt', 'updatedAt', 'updatedByEmail'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'name', 'teacherId', 'status', 'allowedClasses', 'allowedSubjects',
+          'createdAt', 'updatedAt', 'updatedByEmail'
+        ])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email == data.email.lower()
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 100))
+        && data.status in ['active', 'paused']
+        && data.allowedClasses is list && data.allowedClasses.size() <= 30
+        && (data.allowedClasses.size() == 0 || (data.allowedClasses[0] is string && data.allowedClasses[0].size() <= 80))
+        && data.allowedSubjects is list && data.allowedSubjects.size() <= 60
+        && (data.allowedSubjects.size() == 0 || (data.allowedSubjects[0] is string && data.allowedSubjects[0].size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160;
+    }
+
+    function isValidExamConfig(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'nameBn', 'examType', 'academicYear', 'className', 'sectionName',
+          'startDate', 'publishDate', 'subjects', 'gradingRuleId', 'isPublished',
+          'createdAt', 'updatedAt', 'updatedByEmail', 'updatedByName'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'nameBn', 'examType', 'academicYear', 'className', 'sectionName',
+          'startDate', 'publishDate', 'subjects', 'gradingRuleId', 'isPublished',
+          'createdAt', 'updatedAt', 'updatedByEmail', 'updatedByName'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 160
+        && data.examType in [
+          'Annual', 'Half-Yearly', 'First Term', 'Second Term', 'Pre-Test',
+          'Test Exam', 'Model Test', 'Class Test', 'Evaluation Test', 'Scholarship', 'Custom'
+        ]
+        && data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 40
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 80
+        && data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 80
+        && data.startDate is string && data.startDate.size() <= 20
+        && data.publishDate is string && data.publishDate.size() <= 20
+        && data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 40
+        && (data.subjects[0] is map)
+        && data.gradingRuleId is string && data.gradingRuleId.size() >= 1 && data.gradingRuleId.size() <= 100
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100;
+    }
+
+    function isValidStudentMark(data) {
+      return data.keys().hasAll([
+          'id', 'examId', 'studentId', 'className', 'sectionName', 'subjectMarks',
+          'updatedAt', 'updatedAtIso', 'updatedBy', 'updatedByEmail', 'updatedByUid'
+        ])
+        && data.keys().hasOnly([
+          'id', 'examId', 'studentId', 'studentCode', 'studentName', 'rollNumber',
+          'className', 'sectionName', 'subjectMarks', 'workingDays', 'presentDays',
+          'comments', 'remarks', 'updatedAt', 'updatedAtIso', 'updatedBy', 'updatedByEmail', 'updatedByUid'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.examId)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 120
+        && (!('studentCode' in data) || (data.studentCode is string && data.studentCode.size() <= 80))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 140))
+        && (!('rollNumber' in data) || (data.rollNumber is string && data.rollNumber.size() <= 30))
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 80
+        && data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 80
+        && data.subjectMarks is map && data.subjectMarks.size() <= 40
+        && (!('workingDays' in data) || (data.workingDays is int && data.workingDays >= 0 && data.workingDays <= 370))
+        && (!('presentDays' in data) || (data.presentDays is int && data.presentDays >= 0 && data.presentDays <= 370))
+        && (!('comments' in data) || (data.comments is string && data.comments.size() <= 500))
+        && (!('remarks' in data) || (data.remarks is string && data.remarks.size() <= 500))
+        && data.updatedAt is timestamp
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 40
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
     }
 
     // 4. Collection Match Blocks
@@ -641,6 +742,100 @@ service cloud.firestore {
         && isVerifiedUser()
         && canEditRoutine();
       allow delete: if false;
+    }
+
+    // Approved Mark-Entry Teachers (Admin/Super Admin managed; teacher may get own record)
+    match /mark_entry_teachers/{teacherKey} {
+      allow get: if isValidId(teacherKey) && (
+        canEditRoutine() || (isVerifiedUser() && teacherKey == currentEmailKey())
+      );
+      allow list: if canEditRoutine();
+      allow create: if isSignedIn()
+        && isValidId(teacherKey)
+        && isValidMarkEntryTeacher(incoming())
+        && incoming().id == teacherKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && canEditRoutine();
+      allow update: if isSignedIn()
+        && isValidId(teacherKey)
+        && isValidMarkEntryTeacher(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'teacherId', 'status', 'allowedClasses', 'allowedSubjects', 'updatedAt', 'updatedByEmail'
+        ])
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && canEditRoutine();
+      allow delete: if isValidId(teacherKey) && isVerifiedUser() && canEditRoutine();
+    }
+
+    // Exam Definitions & Subject Schemas (Admin & Approved Teachers)
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && canEnterExamMarks();
+      allow list: if canEnterExamMarks();
+      allow create: if isSignedIn()
+        && isValidId(examId)
+        && isValidExamConfig(incoming())
+        && incoming().id == examId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && canEnterExamMarks();
+      allow update: if isSignedIn()
+        && isValidId(examId)
+        && isValidExamConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'nameBn', 'examType', 'academicYear', 'className', 'sectionName',
+          'startDate', 'publishDate', 'subjects', 'gradingRuleId', 'isPublished',
+          'updatedAt', 'updatedByEmail', 'updatedByName'
+        ])
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && canEnterExamMarks();
+      allow delete: if isValidId(examId) && isVerifiedUser() && canEditRoutine();
+    }
+
+    // Protected Student Exam Marks (Admin & Approved Teachers only)
+    match /exam_marks/{markId} {
+      allow get: if isValidId(markId) && canEnterExamMarks();
+      allow list: if canEnterExamMarks();
+      allow create: if isSignedIn()
+        && isValidId(markId)
+        && isValidStudentMark(incoming())
+        && incoming().id == markId
+        && incoming().updatedAt == request.time
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && incoming().updatedByUid == request.auth.uid
+        && canEnterExamMarks()
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId));
+      allow update: if isSignedIn()
+        && isValidId(markId)
+        && isValidStudentMark(incoming())
+        && incoming().id == existing().id
+        && incoming().examId == existing().examId
+        && incoming().studentId == existing().studentId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentCode', 'studentName', 'rollNumber', 'className', 'sectionName',
+          'subjectMarks', 'workingDays', 'presentDays', 'comments', 'remarks',
+          'updatedAt', 'updatedAtIso', 'updatedBy', 'updatedByEmail', 'updatedByUid'
+        ])
+        && isVerifiedUser()
+        && incoming().updatedByEmail == currentEmail()
+        && incoming().updatedByUid == request.auth.uid
+        && canEnterExamMarks();
+      allow delete: if isValidId(markId) && isVerifiedUser() && canEditRoutine();
     }
 
     // Firestore connectivity check document

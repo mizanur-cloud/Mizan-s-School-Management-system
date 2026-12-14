@@ -67,6 +67,7 @@ import {
   syncServerAttendanceToLocal,
   syncStudentsToServer,
 } from './erp/services/qrAttendanceClient';
+import { ensurePreviousAnnual2026SheetSeeded } from './erp/services/examExcelAutoImportService';
 
 // ERP Modules
 import { DashboardModule } from './erp/modules/DashboardModule';
@@ -79,6 +80,7 @@ import {
   ScannerEngineMode,
 } from './erp/modules/AttendanceModule';
 import { ExamManagementModule } from './erp/modules/ExamManagementModule';
+import { TeacherMarkEntryPortal } from './erp/modules/TeacherMarkEntryPortal';
 import { ResultsAndExcelWizardModule } from './erp/modules/ResultsAndExcelWizardModule';
 import { ResultCardDesignerModule } from './erp/modules/ResultCardDesignerModule';
 import {
@@ -377,6 +379,8 @@ export default function App() {
     let mounted = true;
     (async () => {
       await initializeErpDatabase();
+      if (!mounted) return;
+      await ensurePreviousAnnual2026SheetSeeded().catch(() => false);
       if (!mounted) return;
       await syncServerAttendanceToLocal().catch(() => false);
       if (!mounted) return;
@@ -782,8 +786,33 @@ export default function App() {
                 gradingRules={gradingRules}
                 academicYear={academicYear}
                 currentUser={currentUser}
+                cloudCanEdit={cloudCanEdit}
+                cloudEmail={cloudEmail}
+                cloudDisplayName={cloudDisplayName}
+                cloudUid={firebaseUser?.uid || null}
                 onChanged={reloadErpData}
                 onNotice={showNotice}
+              />
+            )}
+
+            {activeModule === 'mark-entry' && (
+              <TeacherMarkEntryPortal
+                lang={lang}
+                exams={exams}
+                students={students}
+                marks={marks}
+                gradingRules={gradingRules}
+                routineState={routineState}
+                academicYear={academicYear}
+                currentUser={currentUser}
+                cloudCanEdit={cloudCanEdit}
+                cloudEmail={cloudEmail}
+                cloudDisplayName={cloudDisplayName}
+                cloudUid={firebaseUser?.uid || null}
+                onChanged={reloadErpData}
+                onNotice={showNotice}
+                onOpenCloudLogin={() => setCloudLoginOpen(true)}
+                onOpenFullResults={() => setActiveModule('results')}
               />
             )}
 
@@ -795,9 +824,15 @@ export default function App() {
                 students={students}
                 marks={marks}
                 gradingRules={gradingRules}
+                academicYear={academicYear}
                 currentUser={currentUser}
+                cloudCanEdit={cloudCanEdit}
+                cloudEmail={cloudEmail}
+                cloudDisplayName={cloudDisplayName}
+                cloudUid={firebaseUser?.uid || null}
                 onChanged={reloadErpData}
                 onNotice={showNotice}
+                onOpenMarkEntry={() => setActiveModule('mark-entry')}
               />
             )}
 

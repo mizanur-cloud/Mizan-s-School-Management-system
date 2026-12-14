@@ -339,7 +339,10 @@ export type AuditActionType =
   | 'admin_paused'
   | 'admin_blocked'
   | 'admin_activated'
-  | 'admin_removed';
+  | 'admin_removed'
+  | 'mark_entry_teacher_update'
+  | 'exam_config_update'
+  | 'exam_marks_saved';
 
 export interface AuditLogEntry {
   id: string;

@@ -73,7 +73,7 @@ export async function recordErpAudit(params: {
 export const ROLE_PERMISSIONS: Record<ErpUserRole, ErpModuleId[]> = {
   admin: [
     'dashboard', 'smart-management', 'students', 'staff', 'attendance', 'qr-scanner', 'ocr-scanner', 'face-scanner',
-    'exams', 'results', 'result-designer', 'class-routine', 'live-routine',
+    'exams', 'mark-entry', 'results', 'result-designer', 'class-routine', 'live-routine',
     'exam-routine', 'seat-plan', 'admit-card', 'id-card', 'fees',
     'certificates', 'homework', 'learning-tracker', 'admission-register',
     'scholarship-register', 'notices', 'reports', 'document-center',
@@ -81,7 +81,7 @@ export const ROLE_PERMISSIONS: Record<ErpUserRole, ErpModuleId[]> = {
   ],
   teacher: [
     'dashboard', 'smart-management', 'students', 'attendance', 'qr-scanner', 'ocr-scanner', 'face-scanner', 'exams',
-    'results', 'class-routine', 'live-routine', 'exam-routine', 'homework',
+    'mark-entry', 'results', 'class-routine', 'live-routine', 'exam-routine', 'homework',
     'learning-tracker', 'notices', 'reports',
   ],
   accountant: [
@@ -89,7 +89,7 @@ export const ROLE_PERMISSIONS: Record<ErpUserRole, ErpModuleId[]> = {
     'scholarship-register', 'notices', 'reports',
   ],
   exam_controller: [
-    'dashboard', 'students', 'exams', 'results', 'result-designer',
+    'dashboard', 'students', 'exams', 'mark-entry', 'results', 'result-designer',
     'exam-routine', 'seat-plan', 'admit-card', 'certificates',
     'scholarship-register', 'notices', 'reports', 'document-center',
   ],

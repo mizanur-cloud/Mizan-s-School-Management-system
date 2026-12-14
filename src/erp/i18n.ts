@@ -15,6 +15,7 @@ export const SIDEBAR_LABELS: Record<string, BilingualText> = {
   'ocr-scanner': { bn: 'স্মার্ট ID ক্যামেরা স্ক্যানার', en: 'Smart ID Camera Scanner' },
   'face-scanner': { bn: 'AI ফেস রিকগনিশন হাজিরা', en: 'AI Face Attendance' },
   exams: { bn: 'পরীক্ষা ও মূল্যায়ন', en: 'Examinations' },
+  'mark-entry': { bn: 'শিক্ষক নম্বর এন্ট্রি পোর্টাল', en: 'Teacher Mark Entry' },
   results: { bn: 'ফলাফল ও ট্যাবুলেশন', en: 'Results & Tabulation' },
   'result-designer': { bn: 'একাডেমিক ট্রান্সক্রিপ্ট ডিজাইন', en: 'Transcript Designer' },
   'class-routine': { bn: 'ক্লাস রুটিন', en: 'Class Routine' },

@@ -27,6 +27,7 @@ import {
   Home,
   MapPin,
   Pause,
+  PenLine,
   Phone,
   Play,
   Radio,
@@ -1989,6 +1990,14 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
             >
               <ClipboardCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span className="truncate">{tr(lang, 'দৈনিক হাজিরা', 'Attendance')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateModule('mark-entry')}
+              className="p-2.5 rounded-xl border border-[#bfd5cc] dark:border-emerald-800/70 bg-[#eef5f2] dark:bg-emerald-950/40 hover:bg-[#e1efe9] text-left font-semibold text-[#145343] dark:text-emerald-300 flex items-center gap-2"
+            >
+              <PenLine className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tr(lang, 'নম্বর এন্ট্রি পোর্টাল', 'Mark Entry')}</span>
             </button>
             <button
               type="button"

@@ -14,6 +14,7 @@ export type ErpModuleId =
   | 'ocr-scanner'
   | 'face-scanner'
   | 'exams'
+  | 'mark-entry'
   | 'results'
   | 'result-designer'
   | 'class-routine'
@@ -368,6 +369,8 @@ export interface ExamSubjectConfig {
   mcqPass?: number;
   isOptional?: boolean;
   combineGroup?: string;
+  /** Used strictly by Half-Yearly & Annual exams: 'main' uses 65% TF + 20 MT + 10 CT + 5 Att; 'evaluation' uses single direct marks with GP/Grade/Status */
+  subjectCategory?: 'main' | 'evaluation';
 }
 
 export interface ExamRecord {
@@ -393,6 +396,14 @@ export interface SubjectMarkDetail {
   mcq?: number;
   total: number;
   isAbsent?: boolean;
+  /** Weighted Half-Yearly & Annual components */
+  termFinalRaw?: number; // out of 100
+  termFinal65?: number; // TF * 0.65
+  monthlyTestRaw?: number; // out of 30
+  monthlyTest20?: number; // (MT / 30) * 20
+  classTestRaw?: number; // out of 20
+  classTest10?: number; // (CT / 20) * 10
+  attendanceMark?: number; // out of 5
 }
 
 export interface StudentMarkEntry {
@@ -402,6 +413,9 @@ export interface StudentMarkEntry {
   className: string;
   sectionName: string;
   subjectMarks: Record<string, SubjectMarkDetail>; // examSubjectId -> detail
+  workingDays?: number;
+  presentDays?: number;
+  comments?: string;
   remarks?: string;
   updatedAt: string;
   updatedBy: string;
